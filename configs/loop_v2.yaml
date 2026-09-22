@@ -1,0 +1,73 @@
+# Generic loop-learning configuration.
+# Replace every path and instrument parameter with values from your experiment.
+
+data:
+  new_data_root: "data/raw"
+  datasets:
+    - name: "train-set"
+      tiff_subdir: "train/images"
+      chi_subdir: "train/integrated"
+      material: "unknown"
+      space_type: "2theta"  # 2theta | q_nm | q_A
+      description: "Training split; user-provided data"
+
+    - name: "validation-set"
+      tiff_subdir: "validation/images"
+      chi_subdir: "validation/integrated"
+      material: "unknown"
+      space_type: "q_A"
+      description: "Independent validation split; user-provided data"
+
+beamline:
+  wavelength_angstrom: null
+  wavelength_search: false
+  pixel_size_um: null
+  detector_distance_mm: null
+  incident_angle_deg: 0.15
+
+pipeline:
+  integration:
+    npt_qip: 500
+    npt_qoop: 500
+    npt_1d: 1000
+
+  peak_detection:
+    prominence_chi: 3.0
+    min_snr_chi: 2.0
+    prominence: 5.0
+    min_snr: 2.5
+    min_width: 2
+
+  voting:
+    enabled: true
+    shape_window: 5
+    shape_min_asymmetry: 0.05
+    bragg_tolerance: 0.04
+    ratio_tolerance: 0.05
+    min_votes: 2
+
+  tuning:
+    incident_angle: [0.1, 0.15, 0.2, 0.3]
+    prominence: [3.0, 4.0, 5.0, 6.0, 7.0]
+    min_snr: [1.5, 2.0, 2.5, 3.0, 3.5]
+    shape_min_asymmetry: [0.03, 0.05, 0.08, 0.10]
+    bragg_tolerance: [0.03, 0.04, 0.05, 0.06]
+
+loop:
+  round_samples: [5, 10, 25, 50]
+  auto_accept_score: 0.80
+  flag_review_score: 0.50
+  peak_match_tolerance_q: 0.03
+  position_error_target: 0.005
+  convergence_delta: 0.01
+  convergence_rounds: 2
+  weight_precision: 0.3
+  weight_recall: 0.3
+  weight_position: 0.2
+  weight_coverage: 0.2
+
+output:
+  dir: "data/loop_v2"
+  save_intermediate: true
+  save_plots: false
+

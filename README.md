@@ -1,0 +1,161 @@
+# GIWAXS Agent
+
+一个面向掠入射广角 X 射线散射（GIWAXS）的 Python 多智能体分析管线。项目使用 LangGraph 编排图像读取、几何校准、倒易空间积分、峰检测、取向分析、相鉴定、质量门控和结构化报告。
+
+这是经过脱敏的代码公开版：不包含真实实验图像、校准文件、样品名称、线站信息、训练数据、分析结果或本机路径。所有仪器几何和数据目录都必须由使用者自行提供。
+
+## 核心能力
+
+- 8 节点 LangGraph 分析工作流；
+- pyFAI、fabio、silx、SciPy 和 lmfit 驱动的确定性分析；
+- 峰检测与取向分析并行扇出；
+- `.chi` 文件的 2θ、q(Å⁻¹) 和 Q(nm⁻¹) 解析；
+- 本地钙钛矿相数据库匹配；
+- 三规则峰过滤与人工审核门；
+- 合成数据生成、闭环学习和参数调优工具；
+- 可选 VLM 报告解读；没有 API 凭据时使用规则报告。
+
+> 本项目是研究工具，不替代仪器校准、晶体学精修或专家判断。相鉴定、晶粒尺寸和取向结论必须结合标准样、实验元数据与独立方法验证。
+
+## 管线
+
+```text
+Ingestion → Calibration → Integration
+                           ├─ Peak Detection ─┐
+                           └─ Orientation ────┤
+                                             ↓
+                         Phase ID → Report → Supervisor
+```
+
+校准缺失、积分失败、峰质量不足或相鉴定歧义时，工作流会暂停或标记人工复核，而不是静默猜测。
+
+## 安装
+
+需要 Python 3.11–3.13。
+
+```sh
+git clone https://github.com/Ferryyer/giwaxs-agent.git
+cd giwaxs-agent
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install -e '.[dev]'
+```
+
+可选组件：
+
+```sh
+# Excel 校准表转换
+python3 -m pip install -e '.[excel]'
+
+# VLM 报告接口
+python3 -m pip install -e '.[vlm]'
+
+# Gradio 页面
+python3 -m pip install -e '.[ui]'
+```
+
+## 准备自己的数据
+
+公开仓库不提供实验数据和 `.poni` 文件。建议在本地建立以下目录；这些路径已被 `.gitignore` 排除：
+
+```text
+data/
+  raw/          TIFF、EDF、CBF 等探测器文件
+  calibration/  用户自己的 .poni 文件
+  processed/    标注和训练导出
+  outputs/      分析结果
+```
+
+从仪器或线站记录中确认波长、像素尺寸、样品—探测器距离、光束中心、探测器旋转、入射角，以及 `.chi` 横轴是 2θ、q(Å⁻¹) 还是 Q(nm⁻¹)。不要把其他实验的校准参数当作默认值；2D 取向分析必须使用与当前测量匹配的几何校准。
+
+## 单张图像分析
+
+```sh
+python3 scripts/analyze_image.py data/raw/sample.tiff \
+  --poni data/calibration/sample.poni \
+  --wavelength 1.0
+```
+
+如果有已积分的 `.chi` 文件：
+
+```sh
+python3 scripts/analyze_image.py data/raw/sample.tiff \
+  --chi data/raw/sample.chi \
+  --chi-space 2theta \
+  --wavelength 1.0
+```
+
+`--chi-space` 可选 `2theta`、`q_nm` 或 `q_A`。Q(nm⁻¹) 转换为 q(Å⁻¹) 时应除以 10。
+
+Python API：
+
+```python
+from giwaxs_agent.workflows.graph import run_pipeline
+
+result = run_pipeline(
+    image_path="data/raw/sample.tiff",
+    poni_path="data/calibration/sample.poni",
+    incident_angle=0.15,
+    wavelength=1.0,
+)
+print(result["pipeline_status"])
+```
+
+## 校准文件
+
+`configs/calibration.example.yaml` 只描述字段格式，不包含任何真实仪器参数。已有 Fit2D 风格 Excel 记录时，可转换为 `.poni`：
+
+```sh
+python3 scripts/build_poni_from_excel.py calibration.xlsx \
+  --output-dir data/calibration
+```
+
+若同时有原始图像和可靠的 `.chi` 曲线，可执行几何搜索作为诊断；结果仍需人工验证：
+
+```sh
+python3 scripts/estimate_geometry.py sample.tiff sample.chi \
+  --wavelength 1.0 \
+  --output data/calibration/estimated.poni
+```
+
+## 闭环学习
+
+先编辑 `configs/loop_v2.yaml`，填入自己的数据根目录、数据集子目录和横轴类型：
+
+```sh
+python3 scripts/loop_v2.py --config configs/loop_v2.yaml --dry-run
+python3 scripts/loop_v2.py --config configs/loop_v2.yaml --round 1 -n 10
+```
+
+参数调优使用相互独立的训练集与验证集：
+
+```sh
+python3 scripts/bayesian_tune.py \
+  --train-dir /path/to/train/chi \
+  --val-dir /path/to/validation/chi \
+  --train-space 2theta \
+  --val-space q_nm \
+  --train-wavelength 1.0
+```
+
+真实数据、调优结果和状态文件都不会进入 Git 历史。
+
+## 测试
+
+端到端测试会临时生成合成 Debye–Scherrer 环和 `.poni` 文件，不需要真实实验数据：
+
+```sh
+pytest -q
+```
+
+## Skill
+
+`skill-giwaxs-agent/` 包含可复用的分析 Skill。它要求使用者提供数据与校准，并把定量计算交给确定性工具；详细模式按需读取 `references/`。
+
+## 隐私边界
+
+公开仓库明确不包含真实样品名、文件前缀、实验批次、线站/学校/实验室标识、原始数据、校准文件、训练集、调参结果、分析报告、API 密钥或本机绝对路径。
+
+## 许可证
+
+本项目采用 [PolyForm Noncommercial License 1.0.0](LICENSE)，允许非商业用途使用、修改和分发；商业授权需另行取得许可。

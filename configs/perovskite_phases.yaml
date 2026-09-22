@@ -1,0 +1,341 @@
+# Perovskite Phase Database for GIWAXS Analysis
+# =============================================
+# Values are literature-oriented starting points and require independent verification.
+#
+# d-spacings are in Angstrom (A).
+# q-values can be computed as q = 2π/d.
+#
+# Peak matching tolerance: ±0.06 deg 2θ standard, ±0.15 deg for nanocrystalline.
+# d-spacing relative tolerance: 0.02 (2%) for matching.
+
+phases:
+  # ============================================================
+  # 3D Perovskites
+  # ============================================================
+
+  - name: alpha-FAPbI3
+    formula: FAPbI3
+    crystal_system: cubic
+    space_group: Pm-3m
+    lattice:
+      a: 6.362
+      b: 6.362
+      c: 6.362
+      alpha: 90
+      beta: 90
+      gamma: 90
+    d_spacings:
+      # (hkl), d (A), relative_intensity
+      - [100, 6.362, 1.0]
+      - [110, 4.497, 0.6]
+      - [111, 3.673, 0.3]
+      - [200, 3.181, 0.4]
+      - [210, 2.845, 0.2]
+      - [211, 2.597, 0.3]
+      - [220, 2.249, 0.5]
+    q_values:
+      - [100, 0.99]
+      - [110, 1.40]
+      - [111, 1.71]
+      - [200, 1.98]
+      - [210, 2.21]
+      - [211, 2.42]
+      - [220, 2.80]
+    references:
+      - "Steele et al. (2023) Adv. Energy Mater."
+      - "Verify against a crystallographic reference for the target composition"
+
+  - name: MAPbI3
+    formula: MAPbI3
+    crystal_system: tetragonal
+    space_group: I4/mcm
+    lattice:
+      a: 8.849
+      b: 8.849
+      c: 12.642
+      alpha: 90
+      beta: 90
+      gamma: 90
+    note: "Room temperature tetragonal. Pseudocubic indices shown here for comparison with cubic FAPbI3."
+    d_spacings:
+      # Pseudocubic (hkl), d (A), relative_intensity
+      # True tetragonal indices: 110≈pseudo-(110)/(002), 112≈pseudo-(200), etc.
+      - ["(110)/(002)", 6.280, 1.0]
+      - [200, 3.160, 0.4]
+      - [210, 2.830, 0.2]
+      - [211, 2.580, 0.3]
+      - [220, 2.230, 0.5]
+      - [310, 1.990, 0.2]
+    q_values:
+      - ["(110)/(002)", 1.00]
+      - [200, 1.99]
+      - [210, 2.22]
+      - [211, 2.44]
+      - [220, 2.82]
+      - [310, 3.16]
+    references:
+      - "MAPbI3 tetragonal I4/mcm from literature"
+
+  - name: delta-FAPbI3
+    formula: FAPbI3
+    crystal_system: hexagonal
+    space_group: P6_3mc
+    lattice:
+      a: 8.67
+      b: 8.67
+      c: 7.96
+      alpha: 90
+      beta: 90
+      gamma: 120
+    note: "Yellow non-perovskite phase. Bandgap ~2.88 eV. Transforms to alpha at >100°C."
+    d_spacings:
+      - [100, 7.51, 1.0]
+      - [101, 5.42, 0.8]
+    q_values:
+      - [100, 0.84]
+      - [101, 1.16]
+    references:
+      - "MDPI Crystals 2024"
+
+  - name: alpha-CsPbI3
+    formula: CsPbI3
+    crystal_system: cubic
+    space_group: Pm-3m
+    lattice:
+      a: 6.289
+      b: 6.289
+      c: 6.289
+      alpha: 90
+      beta: 90
+      gamma: 90
+    note: "Black cubic phase, stable above ~310°C. Metastable at RT with additives."
+    d_spacings:
+      - [100, 6.289, 1.0]
+      - [110, 4.447, 0.6]
+      - [111, 3.631, 0.3]
+      - [200, 3.145, 0.4]
+      - [210, 2.813, 0.2]
+      - [211, 2.567, 0.3]
+      - [220, 2.224, 0.5]
+    q_values:
+      - [100, 1.00]
+      - [110, 1.41]
+      - [111, 1.73]
+      - [200, 2.00]
+      - [210, 2.23]
+      - [211, 2.45]
+      - [220, 2.83]
+    references:
+      - "Steele et al. (2023)"
+
+  - name: delta-CsPbI3
+    formula: CsPbI3
+    crystal_system: orthorhombic
+    space_group: Pnma
+    lattice:
+      a: 10.434
+      b: 4.791
+      c: 17.761
+      alpha: 90
+      beta: 90
+      gamma: 90
+    note: "Yellow non-perovskite phase at RT."
+
+  - name: FAPbBr3
+    formula: FAPbBr3
+    crystal_system: cubic
+    space_group: Pm-3m
+    lattice:
+      a: 5.990
+      b: 5.990
+      c: 5.990
+      alpha: 90
+      beta: 90
+      gamma: 90
+    note: "Wide-bandgap (~2.3 eV) perovskite."
+
+  # ============================================================
+  # Decomposition Products
+  # ============================================================
+
+  - name: PbI2
+    formula: PbI2
+    crystal_system: trigonal
+    space_group: P-3m1
+    lattice:
+      a: 4.557
+      b: 4.557
+      c: 6.979
+      alpha: 90
+      beta: 90
+      gamma: 120
+    note: "Layered structure. (001) peak at q~0.9 A^-1 is beam damage indicator."
+    d_spacings:
+      - ["001", 6.979, 1.0]
+      - [100, 3.946, 0.5]
+      - [101, 3.440, 0.3]
+      - [110, 2.279, 0.4]
+    q_values:
+      - ["001", 0.90]
+      - [100, 1.59]
+      - [101, 1.83]
+      - [110, 2.76]
+    references:
+      - "Nature Sci. Rep. srep46724"
+      - "Verify against a crystallographic reference for the target composition"
+
+  # ============================================================
+  # 2D Ruddlesden-Popper Perovskites
+  # ============================================================
+
+  - name: RP-n1-BA2PbI4
+    formula: "(BA)2PbI4"
+    crystal_system: orthorhombic
+    n_value: 1
+    note: "Pure 2D. (0k0) series along q_z for face-on, along q_xy for edge-on."
+    d_spacings:
+      - ["020", 13.96, 1.0]    # q ~ 0.450
+      - ["040", 6.980, 0.8]    # q ~ 0.900
+      - ["060", 4.653, 0.6]    # q ~ 1.350
+      - ["080", 3.490, 0.3]    # q ~ 1.800
+    q_values:
+      - ["020", 0.45]
+      - ["040", 0.90]
+      - ["060", 1.35]
+      - ["080", 1.80]
+    references:
+      - "Verify against a crystallographic reference for the target composition"
+
+  - name: RP-n2-BA2MAPb2I7
+    formula: "(BA)2MAPb2I7"
+    crystal_system: orthorhombic
+    n_value: 2
+    note: "Quasi-2D. Corrected formula per RP stoichiometry (BA)2(A)_{n-1}PbnI_{3n+1}."
+    d_spacings:
+      - ["020", 22.44, 1.0]    # q ~ 0.280
+      - ["040", 10.13, 0.8]    # q ~ 0.620
+      - ["060", 6.618, 0.6]    # q ~ 0.950
+      - ["080", 4.947, 0.3]    # q ~ 1.270
+    q_values:
+      - ["020", 0.28]
+      - ["040", 0.62]
+      - ["060", 0.95]
+      - ["080", 1.27]
+    references:
+      - "Tsai et al. (2016) Nature"
+
+  - name: RP-n3-BA2MA2Pb3I10
+    formula: "(BA)2MA2Pb3I10"
+    crystal_system: orthorhombic
+    n_value: 3
+    d_spacings:
+      - ["020", 26.18, 1.0]    # q ~ 0.240
+      - ["040", 13.37, 0.8]    # q ~ 0.470
+      - ["060", 8.853, 0.6]    # q ~ 0.710
+      - ["080", 6.545, 0.3]    # q ~ 0.960
+    q_values:
+      - ["020", 0.24]
+      - ["040", 0.47]
+      - ["060", 0.71]
+      - ["080", 0.96]
+    references:
+      - "Verify against a crystallographic reference for the target composition"
+
+  - name: RP-n4-BA2MA3Pb4I13
+    formula: "(BA)2MA3Pb4I13"
+    crystal_system: orthorhombic
+    n_value: 4
+    note: "Gradually approaching 3D-like pattern. Weak low-q features."
+    d_spacings:
+      - ["020", 34.91, 1.0]    # q ~ 0.180
+      - ["040", 16.11, 0.8]    # q ~ 0.390
+      - ["060", 10.81, 0.6]    # q ~ 0.580
+      - ["080", 8.052, 0.3]    # q ~ 0.780
+    q_values:
+      - ["020", 0.18]
+      - ["040", 0.39]
+      - ["060", 0.58]
+      - ["080", 0.78]
+    references:
+      - "Tsai et al. (2016) Nature"
+
+  # ============================================================
+  # Mixed Cation / Halide Systems
+  # ============================================================
+
+  - name: CsMAFA
+    formula: "Cs0.05(MA0.17FA0.83)0.95Pb(I0.83Br0.17)3"
+    crystal_system: pseudocubic
+    note: |
+      Example triple-cation mixed-halide pseudocubic phase. Peak positions vary
+      with composition, strain, temperature, and instrument calibration; verify
+      against the actual formulation and an independent crystallographic source.
+    d_spacings:
+      - ["(100)", 6.33, 1.00]
+      - ["(110)/(002)", 4.42, 0.96]
+      - ["(111)", 3.61, 0.68]
+      - ["(200)", 3.16, 0.50]
+      - ["(210)", 2.83, 0.50]
+      - ["(220)", 2.24, 0.46]
+    q_values:
+      # [hkl, q (Å⁻¹)] — illustrative reference values
+      - ["(100)", 0.993]
+      - ["(110)/(002)", 1.421]
+      - ["(111)", 1.740]
+      - ["(200)", 1.986]
+      - ["(210)", 2.221]
+      - ["(220)", 2.804]
+    references:
+      - "Luo, Castán et al. (2025) Adv. Mater. 37, 2420143 — Photochromic Control in Hybrid Perovskite Photovoltaics"
+      - "Zou et al. (2024) ACS Energy Lett."
+
+  # ============================================================
+  # Calibration Standards
+  # ============================================================
+
+  - name: LaB6
+    formula: LaB6
+    crystal_system: cubic
+    space_group: Pm-3m
+    lattice:
+      a: 4.157
+      b: 4.157
+      c: 4.157
+      alpha: 90
+      beta: 90
+      gamma: 90
+    note: "NIST SRM 660a/b/c. Gold standard for GIWAXS calibration."
+    d_spacings:
+      - [100, 4.157, 1.0]
+      - [110, 2.939, 0.8]
+      - [111, 2.400, 0.5]
+      - [200, 2.078, 0.6]
+      - [210, 1.859, 0.4]
+      - [211, 1.697, 0.4]
+      - [220, 1.470, 0.3]
+
+  - name: CeO2
+    formula: CeO2
+    crystal_system: cubic
+    space_group: Fm-3m
+    lattice:
+      a: 5.411
+      b: 5.411
+      c: 5.411
+      alpha: 90
+      beta: 90
+      gamma: 90
+    note: "NIST SRM 674b. Synchrotron standard, uniform peak spacing."
+
+  - name: AgBh
+    formula: AgBehenate
+    note: "NIST SRM 1975/1976. Low-q calibration, d=58.38 A."
+
+# ============================================================
+# Matching Configuration
+# ============================================================
+matching:
+  default_tolerance: 0.02       # Relative d-spacing tolerance (2%)
+  nanocrystalline_tolerance: 0.05  # Wider tolerance for broad peaks
+  ambiguous_threshold: 0.80     # If top match < this, flag as ambiguous
+  min_matched_peaks: 3          # Minimum peaks matched for valid phase ID

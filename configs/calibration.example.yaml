@@ -1,0 +1,19 @@
+# Schema example only. Values below are placeholders, not a usable calibration.
+
+instrument: "user-provided"
+detector: "user-provided"
+pixel_size_um: null
+image_size: [null, null]
+
+datasets:
+  example:
+    file_pattern: "sample-*"
+    distance_mm: null
+    wavelength_A: null
+    energy_keV: null
+    beam_center_px: [null, null]
+    tilt_rotation_deg: 0.0
+    tilt_angle_deg: 0.0
+    chi_space: "2theta"  # 2theta | q_nm | q_A
+    material: "unknown"
+
