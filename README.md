@@ -1,8 +1,18 @@
 # GIWAXS Agent
 
+[![skills.sh](https://skills.sh/b/Ferryyer/giwaxs-agent?style=flat-square)](https://skills.sh/Ferryyer/giwaxs-agent)
+
 一个面向掠入射广角 X 射线散射（GIWAXS）的 Python 多智能体分析管线。项目使用 LangGraph 编排图像读取、几何校准、倒易空间积分、峰检测、取向分析、相鉴定、质量门控和结构化报告。
 
+> **English Summary**: Deterministic Python + LangGraph multi-agent pipeline and Agent Skill for Grazing-Incidence Wide-Angle X-Ray Scattering (GIWAXS) 2D detector images (`TIFF`/`EDF`/`CBF`) and 1D `.chi` curves—covering `pyFAI` `.poni` calibration, reciprocal-space integration, `SciPy`/`lmfit` Bragg peak fitting, texture/orientation metrics, perovskite phase candidate matching, HITL quality gates, and Bayesian closed-loop parameter tuning.
+
 这是经过脱敏的代码公开版：不包含真实实验图像、校准文件、样品名称、线站信息、训练数据、分析结果或本机路径。所有仪器几何和数据目录都必须由使用者自行提供。
+
+## 安装 Agent Skill（Claude Code / Codex / Cursor / Antigravity）
+
+```sh
+npx skills add Ferryyer/giwaxs-agent
+```
 
 ## 核心能力
 
@@ -150,7 +160,7 @@ pytest -q
 
 ## Skill
 
-`skill-giwaxs-agent/` 包含可复用的分析 Skill。它要求使用者提供数据与校准，并把定量计算交给确定性工具；详细模式按需读取 `references/`。
+`skills/giwaxs-agent/` 包含遵循 [Agent Skills](https://agentskills.io) 规范的可复用分析 Skill（可通过 `npx skills add Ferryyer/giwaxs-agent` 一键安装）。它要求使用者提供数据与校准，并把定量计算交给确定性工具；详细模式按需读取 `references/`。
 
 ## 隐私边界
 

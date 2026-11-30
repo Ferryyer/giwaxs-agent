@@ -1,6 +1,11 @@
 ---
 name: giwaxs-agent
-description: Analyze GIWAXS detector images or integrated .chi curves with deterministic tools, including calibration checks, peak detection, orientation analysis, phase matching, HITL review, and loop-learning parameter tuning. Use when the user asks to process GIWAXS data, inspect Bragg peaks, identify perovskite phases, evaluate texture, review calibration, or tune a GIWAXS pipeline. Do not use for unrelated XRD workflows or when the required data and calibration are unavailable.
+description: >-
+  Analyze grazing-incidence wide-angle X-ray scattering (GIWAXS) 2D detector images and 1D .chi curves with deterministic pyFAI/SciPy/lmfit tools and an 8-node LangGraph multi-agent workflow (calibration check, reciprocal-space integration, Bragg peak fitting, orientation/texture metrics, perovskite phase matching, HITL quality gates, and Bayesian loop learning).
+  Use when the user wants to process GIWAXS TIFF/EDF/CBF/.chi data, convert Fit2D calibration to .poni, identify perovskite crystal phases, quantify orientation, or tune GIWAXS pipelines.
+  触发词：GIWAXS 掠入射广角 X 射线散射分析、钙钛矿相鉴定、倒易空间积分、pyFAI 校准转换、晶体取向度计算。
+  Do NOT infer quantitative peaks from visual inspection alone or use without experiment-matched calibration.
+compatibility: Requires Python 3.11-3.13 and scientific stack (pyFAI, fabio, silx, scipy, lmfit, langgraph)
 ---
 
 # GIWAXS Agent
