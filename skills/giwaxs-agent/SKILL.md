@@ -1,7 +1,11 @@
 ---
 name: giwaxs-agent
 description: >-
-  Analyze GIWAXS .tif/.tiff/.cbf detector frames with .poni pyFAI calibration or integrated .chi 1D curves. Use for qxy-qz reciprocal-space maps, Bragg peak fitting, Herman orientation factor, and perovskite PbI2/alpha/delta phase matching (钙钛矿 GIWAXS 衍射分析与相鉴定). Use mid-run when calibration or integration fails, peaks or phase assignments need human-in-the-loop (HITL) review, or Bayesian/loop-learning tuning is requested. Do not use for standard powder XRD without grazing-incidence/pyFAI semantics, VLM visual guessing of peak positions, or running analysis without the calibration or curve inputs required for that mode.
+  Analyze grazing-incidence wide-angle X-ray scattering (GIWAXS) .tif/.tiff/.edf/.cbf detector frames with .poni pyFAI calibration, or integrated .chi 1D curves, using deterministic pyFAI/SciPy/lmfit tools and an 8-node LangGraph multi-agent workflow (qxy-qz reciprocal-space maps, Bragg peak fitting, Hermans orientation factor, perovskite PbI2/alpha/delta phase matching, HITL quality gates, Bayesian loop learning).
+  Use when the user wants to process GIWAXS data, convert Fit2D calibration to .poni, identify perovskite crystal phases, quantify orientation, or tune GIWAXS pipelines; also use mid-run when calibration or integration fails or peaks/phase assignments need human-in-the-loop review.
+  触发词：GIWAXS 掠入射广角 X 射线散射分析、钙钛矿衍射相鉴定、倒易空间积分、pyFAI 校准转换、晶体取向度计算。
+  Do NOT use for standard powder XRD without grazing-incidence/pyFAI semantics, VLM visual guessing of peak positions, or analysis without experiment-matched calibration or the curve inputs required for that mode.
+compatibility: Requires Python 3.11-3.13 and scientific stack (pyFAI, fabio, silx, scipy, lmfit, langgraph)
 ---
 
 # GIWAXS Agent
@@ -17,7 +21,7 @@ Use the repository's deterministic analysis tools for quantitative work, then in
 | Single image or `.chi` curve | Read [pipeline.md](references/pipeline.md) and use the single-sample command below. |
 | Full multi-agent pipeline | Read [architecture.md](references/architecture.md) and [pipeline.md](references/pipeline.md). Use `run_pipeline` for calibrated 2D integration, peak detection, orientation, phase identification, and quality reporting. When interactive approval is needed, use the graph with its checkpoints and handle pauses through the table below. |
 | Loop learning or Bayesian parameter tuning | Read [loop-learning.md](references/loop-learning.md). Require independent training and validation datasets. Keep raw data, annotations, tuning artifacts, and reports outside version control. |
-| Perovskite phase ambiguity review | Use [perovskite-phases.md](references/perovskite-phases.md) and [configs/perovskite_phases.yaml](../configs/perovskite_phases.yaml) for candidate generation. Report close alternatives and unmatched peaks. A definitive assignment requires independent evidence. |
+| Perovskite phase ambiguity review | Use [perovskite-phases.md](references/perovskite-phases.md) and [configs/perovskite_phases.yaml](../../configs/perovskite_phases.yaml) for candidate generation. Report close alternatives and unmatched peaks. A definitive assignment requires independent evidence. |
 | Python API or custom node debugging | Read [tools.md](references/tools.md) when implementing or debugging calls to `giwaxs_agent.tools` or a custom node. |
 
 ## Required inputs

@@ -1,0 +1,9 @@
+{
+  "name": "giwaxs-agent",
+  "description": "Deterministic pyFAI/SciPy/lmfit + LangGraph multi-agent GIWAXS scattering analysis and perovskite phase identification skill.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Ferryyer"
+  },
+  "skills": ["./skills/giwaxs-agent"]
+}
