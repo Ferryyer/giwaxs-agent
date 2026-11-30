@@ -1,0 +1,4 @@
+interface:
+  display_name: "GIWAXS Agent"
+  short_description: "Analyze GIWAXS detector frames and curves"
+  default_prompt: "Use $giwaxs-agent to analyze my GIWAXS data and flag ambiguous perovskite phase matches for review."
