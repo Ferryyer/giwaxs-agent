@@ -1,17 +1,30 @@
 ---
 name: giwaxs-agent
-description: Analyze GIWAXS detector images or integrated .chi curves with deterministic tools, including calibration checks, peak detection, orientation analysis, phase matching, HITL review, and loop-learning parameter tuning. Use when the user asks to process GIWAXS data, inspect Bragg peaks, identify perovskite phases, evaluate texture, review calibration, or tune a GIWAXS pipeline. Do not use for unrelated XRD workflows or when the required data and calibration are unavailable.
+description: >-
+  Analyze GIWAXS .tif/.tiff/.cbf detector frames with .poni pyFAI calibration or integrated .chi 1D curves. Use for qxy-qz reciprocal-space maps, Bragg peak fitting, Herman orientation factor, and perovskite PbI2/alpha/delta phase matching (钙钛矿 GIWAXS 衍射分析与相鉴定). Use mid-run when calibration or integration fails, peaks or phase assignments need human-in-the-loop (HITL) review, or Bayesian/loop-learning tuning is requested. Do not use for standard powder XRD without grazing-incidence/pyFAI semantics, VLM visual guessing of peak positions, or running analysis without the calibration or curve inputs required for that mode.
 ---
 
 # GIWAXS Agent
 
 Use the repository's deterministic analysis tools for quantitative work, then interpret their structured outputs. Never infer peak positions, phase scores, orientation factors, or calibration values from visual inspection alone.
 
+## Workflow & Reference Routing
+
+**Anti-eager-read rule.** Determine the task mode first and read only the single matching reference; never preload all 5 reference files at startup. Read the listed pair only when a route explicitly requires two files. If the task changes mid-run, follow the newly applicable route.
+
+| Active workflow | Reference and action |
+| --- | --- |
+| Single image or `.chi` curve | Read [pipeline.md](references/pipeline.md) and use the single-sample command below. |
+| Full multi-agent pipeline | Read [architecture.md](references/architecture.md) and [pipeline.md](references/pipeline.md). Use `run_pipeline` for calibrated 2D integration, peak detection, orientation, phase identification, and quality reporting. When interactive approval is needed, use the graph with its checkpoints and handle pauses through the table below. |
+| Loop learning or Bayesian parameter tuning | Read [loop-learning.md](references/loop-learning.md). Require independent training and validation datasets. Keep raw data, annotations, tuning artifacts, and reports outside version control. |
+| Perovskite phase ambiguity review | Use [perovskite-phases.md](references/perovskite-phases.md) and [configs/perovskite_phases.yaml](../configs/perovskite_phases.yaml) for candidate generation. Report close alternatives and unmatched peaks. A definitive assignment requires independent evidence. |
+| Python API or custom node debugging | Read [tools.md](references/tools.md) when implementing or debugging calls to `giwaxs_agent.tools` or a custom node. |
+
 ## Required inputs
 
 Before running analysis, establish:
 
-- detector image path and format;
+- detector image path and format for detector-frame analysis;
 - user-provided `.poni` calibration, or an integrated `.chi` curve for 1D-only analysis;
 - X-ray wavelength and incident angle;
 - `.chi` coordinate type: `2theta`, `q_A`, or `q_nm`;
@@ -19,11 +32,9 @@ Before running analysis, establish:
 
 Do not substitute parameters from another experiment. If 2D geometry is missing, pause and request calibration rather than fabricating beam center, distance, pixel size, or rotations.
 
-## Choose a workflow
+## Single image or curve
 
-### Single image or curve
-
-Read [references/pipeline.md](references/pipeline.md). Prefer:
+For a calibrated detector image, run from the repository root.
 
 ```sh
 python3 scripts/analyze_image.py IMAGE \
@@ -31,30 +42,20 @@ python3 scripts/analyze_image.py IMAGE \
   --wavelength WAVELENGTH_ANGSTROM
 ```
 
-For `.chi`-based 1D analysis, also pass `--chi` and the explicit `--chi-space`. Q in nm⁻¹ converts to q in Å⁻¹ by dividing by 10.
+For `.chi`-based 1D analysis, pass an existing curve with `--chi` and give its explicit `--chi-space`. The CLI requires a positional image argument for the sample label even when it reads only the curve. Q in nm⁻¹ converts to q in Å⁻¹ by dividing by 10.
 
-### Full multi-agent pipeline
+## Mid-Run HITL & Pause Dispatch
 
-Read [references/architecture.md](references/architecture.md) and [references/pipeline.md](references/pipeline.md). Use `run_pipeline` when calibrated 2D integration, peak detection, orientation, phase identification, and quality reporting are all required.
+Apply these review gates whenever the evidence triggers them, including when a runner returns a result without a pending interrupt.
 
-Honor HITL pauses for:
+| Pause trigger | Next action | User prompt |
+| --- | --- | --- |
+| Missing or rejected `.poni` calibration | Stop detector integration. Report the missing file or the reason for rejection. Validate an experiment-matched replacement before retrying calibration. A supplied `.chi` supports a separately requested 1D analysis. | “Can you provide the `.poni` for this detector setup and confirm the wavelength and incident angle?” |
+| Failed integration or unusable reciprocal-space map | Hold downstream peak and orientation analysis based on that map. Report the integration error or quality flag and check frame readability, calibration, and mask compatibility before rerunning integration. | “Can you confirm the detector frame, matching calibration, and detector mask, or provide corrected inputs?” |
+| Too few reliable peaks | Hold phase conclusions. Report the reliable peak count, confidence, and thresholds. Rerun peak detection after reviewing the signal and agreeing on any threshold adjustment or receiving better data. | “Can you share a higher-signal frame or curve, or confirm which peak-detection settings to review?” |
+| Close or ambiguous phase candidates, or a `PbI2` beam-damage flag | Follow the phase review route. Report candidate scores and matched and unmatched peaks. Check the exposure series, controls, and whether perovskite peaks weaken as the `PbI2` feature grows. Keep the assignment or damage assessment provisional until supported. | “Can you provide the sample composition and conditions, plus any exposure series or controls that would help distinguish the candidates or check for beam damage?” |
 
-- missing or rejected calibration;
-- failed integration;
-- too few reliable peaks;
-- ambiguous phase assignments.
-
-### Loop learning or parameter tuning
-
-Read [references/loop-learning.md](references/loop-learning.md). Require independent training and validation datasets. Keep raw data, annotations, tuning artifacts, and reports outside version control.
-
-### Phase review
-
-Read [references/perovskite-phases.md](references/perovskite-phases.md), then inspect the repository's `configs/perovskite_phases.yaml`. Treat the database as candidate generation, not definitive refinement. Report close alternatives and unmatched peaks.
-
-### Tool API details
-
-Read [references/tools.md](references/tools.md) only when implementing or debugging calls to `giwaxs_agent.tools`.
+For interactive review, start with `build_giwaxs_graph` or `build_pipeline_with_parallel_fanout` and retain the compiled graph and thread configuration. `run_pipeline` can advance past a graph interrupt on its own. After human review, use `resume_after_human` on the same graph and thread if an interrupt is pending. If the run ended or the inputs changed, rerun with the reviewed inputs.
 
 ## Analysis invariants
 
