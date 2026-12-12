@@ -282,7 +282,7 @@ def agent_peak_detection(state: GIWAXSState) -> dict[str, Any]:
                     "d_spacing": d,
                     "intensity": rp["intensity"],
                     "fwhm_q": refined["fwhm"] if refined["success"] else rp["fwhm_q"],
-                    "confidence": rp["confidence"],
+                    "confidence": float(rp["confidence"]),
                     "character": "ring",
                     "method": "lmfit" if refined["success"] else "scipy",
                 }
@@ -435,7 +435,7 @@ def agent_orientation(state: GIWAXSState) -> dict[str, Any]:
                     "intensity": tube["I_subtracted"].tolist(),
                 },
                 "classification": hf_result["classification"],
-                "mosaic_width": mosaic_width,
+                "mosaic_width": float(mosaic_width),
                 "component_fractions": {},
             }
             orientations.append(ori)
@@ -491,7 +491,7 @@ def agent_report(state: GIWAXSState) -> dict[str, Any]:
         overall = 0.3 * cal_quality + 0.3 * peak_conf + 0.2 * phase_conf + 0.2 * min(snr / 20, 1.0)
 
         quality: QualityMetrics = {
-            "overall_confidence": round(overall, 3),
+            "overall_confidence": round(float(overall), 3),
             "calibration_quality": round(cal_quality, 3),
             "snr_estimate": round(snr, 1),
             "peak_count": len(peaks),
@@ -504,7 +504,7 @@ def agent_report(state: GIWAXSState) -> dict[str, Any]:
         crystal_sizes: dict[str, float] = {}
         for pk in peaks:
             fwhm = pk.get("fwhm_q", 0)
-            if fwhm > 0:
+            if pk.get("method") == "lmfit" and fwhm > 0:
                 K = 0.9
                 size_nm = (2 * np.pi * K) / (fwhm * 10)  # convert A^-1 → nm
                 crystal_sizes[f"q={pk['q_total']:.3f}"] = round(size_nm, 1)
@@ -515,7 +515,7 @@ def agent_report(state: GIWAXSState) -> dict[str, Any]:
         if phases:
             top = phases[0]
             summary_parts.append(
-                f"Primary phase: {top['name']} ({top['space_group']}), "
+                f"Leading phase candidate {top['name']} ({top['space_group']}), "
                 f"matching score: {top['matching_score']:.2%}"
             )
         if orientations:
@@ -604,7 +604,7 @@ def agent_supervisor(state: GIWAXSState) -> dict[str, Any]:
             "human_pending": True,
         }
 
-    return {"pipeline_status": "running"}
+    return {"pipeline_status": "completed" if state.get("report") else "running"}
 
 
 def router_after_integration(state: GIWAXSState) -> str:

@@ -1,22 +1,14 @@
-"""
-GIWAXS Agent Workflow — LangGraph StateGraph definition.
-
-8-agent DAG with:
-  - Conditional routing (valid image? calibration provided? quality pass?)
-  - Parallel fan-out via Send API (peak detection + orientation)
-  - HITL interrupt gates (3-4 decision points)
-  - SQLite checkpointing for crash recovery
-"""
+"""Calibrated GIWAXS analysis with batch and interactive LangGraph entry points."""
 
 from __future__ import annotations
 
-import logging
-from typing import Any, Literal
+import warnings
+from typing import Any
 
+import numpy as np
 from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.checkpoint.sqlite import SqliteSaver
-from langgraph.constants import END, START, Send
-from langgraph.graph import StateGraph
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
 
 from giwaxs_agent.agents.nodes import (
     agent_calibration,
@@ -27,266 +19,131 @@ from giwaxs_agent.agents.nodes import (
     agent_phase_identification,
     agent_report,
     agent_supervisor,
-    router_after_integration,
     router_peak_quality,
 )
 from giwaxs_agent.state.schema import GIWAXSState
 
-logger = logging.getLogger(__name__)
+_REVIEW_GATES = ("agent_calibration", "agent_integration", "agent_phase_identification")
 
 
-# ===========================================================================
-# Routing Functions
-# ===========================================================================
-
-def _route_after_ingestion(state: GIWAXSState) -> Literal["calibration", "fail"]:
-    """Route after ingestion: proceed to calibration or end with error."""
-    error = state.get("error")
-    if error:
-        logger.warning("Ingestion error: %s", error)
-        return "fail"
-    return "calibration"
+def _pause(reason: str) -> dict[str, Any]:
+    return {"pipeline_status": "paused", "human_pending": True, "error": reason}
 
 
-def _route_after_calibration(state: GIWAXSState) -> Literal["integration", "pause"]:
-    """Route after calibration: proceed if geometry loaded, pause for human if not."""
-    cal = state.get("calibration")
-    error = state.get("error")
-    if error or cal is None:
-        return "pause"
-    return "integration"
+def _ingest(state: GIWAXSState) -> dict[str, Any]:
+    result = agent_ingestion(state)
+    if result.get("error"):
+        result["pipeline_status"] = "failed"
+    return result
 
 
-def _route_after_integration(state: GIWAXSState) -> Literal["peaks", "pause"]:
-    """Route after integration: to peak detection or pause for human review."""
-    recip = state.get("reciprocal_map")
-    error = state.get("error")
-    if error or recip is None:
-        return "pause"
-    return "peaks"
+def _calibrate(state: GIWAXSState) -> dict[str, Any]:
+    result = agent_calibration(state)
+    if result.get("error") or not result.get("calibration"):
+        result.update(_pause(result.get("error") or "An experiment-matched .poni is required"))
+    return result
 
 
-def _route_after_peaks(state: GIWAXSState) -> Literal["phase_id", "pause"]:
-    """Route after peaks: to phase ID if peaks found, pause otherwise."""
-    peaks = state.get("detected_peaks", [])
-    if not peaks:
-        return "pause"
-    return "phase_id"
+def _integrate(state: GIWAXSState) -> dict[str, Any]:
+    result = agent_integration(state)
+    if result.get("error"):
+        result.update(_pause(result["error"]))
+        return result
+    reciprocal = result.get("reciprocal_map") or {}
+    intensity = np.asarray(reciprocal.get("intensity"))
+    if intensity.ndim != 2 or not np.any(np.isfinite(intensity) & (intensity > 0)):
+        result.update(
+            _pause("No usable reciprocal-space intensity for peak or orientation analysis")
+        )
+    elif not result.get("integrated_1d"):
+        result.update(_pause("Missing integrated profile for peak detection"))
+    return result
 
 
-def _route_after_phase_id(state: GIWAXSState) -> Literal["report", "pause"]:
-    """Route after phase ID: to report or pause for human review."""
-    error = state.get("error")
-    if error:
-        return "pause"
-    return "report"
+def _detect(state: GIWAXSState) -> dict[str, Any]:
+    result = agent_peak_detection(state)
+    if result.get("error"):
+        result.update(_pause(result["error"]))
+    elif router_peak_quality(result) == "human_review":
+        count = len(result.get("detected_peaks", []))
+        result.update(
+            _pause(f"Review {count} detected peaks before phase and orientation analysis")
+        )
+    return result
 
 
-# ===========================================================================
-# Parallel Fan-out via Send API
-# ===========================================================================
-
-def fan_out_peaks_and_orientation(state: GIWAXSState) -> list[Send]:
-    """Fan out to peak detection AND orientation in parallel.
-
-    Both branches receive a copy of the state and run concurrently.
-    Results merge via Annotated[list, operator.add] reducers on
-    detected_peaks, orientations.
-    """
-    state_snapshot = {
-        "reciprocal_map": state.get("reciprocal_map"),
-        "integrated_1d": state.get("integrated_1d"),
-        "detected_peaks": state.get("detected_peaks", []),
-        "phases": state.get("phases", []),
-        "orientations": state.get("orientations", []),
-    }
-    return [
-        Send("agent_peak_detection", state_snapshot),
-        Send("agent_orientation", state_snapshot),
-    ]
+def _orientation(state: GIWAXSState) -> dict[str, Any]:
+    # Phase identification writes 'error' in the same step on the parallel graph.
+    # Preserve both failures without two writes to a single LangGraph channel.
+    result = dict(agent_orientation(state))
+    result["orientation_error"] = result.pop("error", None)
+    return result
 
 
-# ===========================================================================
-# Graph: Basic Linear Pipeline
-# ===========================================================================
+def _report(state: GIWAXSState) -> dict[str, Any]:
+    errors = [state.get("error"), state.get("orientation_error")]
+    if any(errors):
+        return _pause(" / ".join(error for error in errors if error))
+    return agent_report(state)
 
-def build_giwaxs_graph(
-    checkpoint_path: str = ":memory:",
-) -> StateGraph:
-    """Build a simple linear GIWAXS analysis pipeline.
 
-    Flow:
-        Ingestion → Calibration → Integration → PeakDetection
-        → PhaseID → Report → Supervisor → END
-
-    With HITL interrupt gates at:
-        - agent_calibration (gate 1: calibration validation)
-        - agent_integration (gate 2: quality review)
-        - agent_phase_identification (gate 3: phase ambiguity)
-
-    Args:
-        checkpoint_path: SQLite checkpoint DB path.
-
-    Returns:
-        Compiled StateGraph.
-    """
+def _build_graph(*, parallel: bool, interactive: bool, checkpoint_path: str) -> CompiledStateGraph:
+    if checkpoint_path != ":memory:":
+        # Previous versions accepted this parameter but always used InMemorySaver.
+        warnings.warn(
+            "Checkpoints are in memory only. No file will be written to checkpoint_path.",
+            UserWarning,
+            stacklevel=3,
+        )
     workflow = StateGraph(GIWAXSState)
-
-    # Add all nodes
-    workflow.add_node("agent_ingestion", agent_ingestion)
-    workflow.add_node("agent_calibration", agent_calibration)
-    workflow.add_node("agent_integration", agent_integration)
-    workflow.add_node("agent_peak_detection", agent_peak_detection)
+    workflow.add_node("agent_ingestion", _ingest)
+    workflow.add_node("agent_calibration", _calibrate)
+    workflow.add_node("agent_integration", _integrate)
+    workflow.add_node("agent_peak_detection", _detect)
     workflow.add_node("agent_phase_identification", agent_phase_identification)
-    workflow.add_node("agent_orientation", agent_orientation)
-    workflow.add_node("agent_report", agent_report)
+    workflow.add_node("agent_orientation", _orientation)
+    workflow.add_node("agent_report", _report)
     workflow.add_node("agent_supervisor", agent_supervisor)
 
-    # Entry
+    def proceed(node: str, targets: list[str]) -> None:
+        def route(state: GIWAXSState) -> str | list[str]:
+            if state.get("error") or state.get("pipeline_status") in ("failed", "paused"):
+                return END
+            return targets
+
+        workflow.add_conditional_edges(node, route, [*targets, END])
+
     workflow.add_edge(START, "agent_ingestion")
+    proceed("agent_ingestion", ["agent_calibration"])
+    proceed("agent_calibration", ["agent_integration"])
+    proceed("agent_integration", ["agent_peak_detection"])
 
-    # Ingestion → Calibration or END
-    workflow.add_conditional_edges(
-        "agent_ingestion", _route_after_ingestion,
-        {"calibration": "agent_calibration", "fail": END},
-    )
-
-    # Calibration → Integration or pause
-    workflow.add_conditional_edges(
-        "agent_calibration", _route_after_calibration,
-        {"integration": "agent_integration", "pause": END},
-    )
-
-    # Integration → Peak Detection or pause
-    workflow.add_conditional_edges(
-        "agent_integration", _route_after_integration,
-        {"peaks": "agent_peak_detection", "pause": END},
-    )
-
-    # Peak Detection → Phase ID or pause
-    workflow.add_conditional_edges(
-        "agent_peak_detection", _route_after_peaks,
-        {"phase_id": "agent_phase_identification", "pause": END},
-    )
-
-    # Phase ID → Report or pause
-    workflow.add_conditional_edges(
-        "agent_phase_identification", _route_after_phase_id,
-        {"report": "agent_report", "pause": END},
-    )
-
-    # Report → Supervisor → END
+    # Both analyses consume the newly detected peaks. Only the report needs both results.
+    analyses = ["agent_phase_identification", "agent_orientation"]
+    if parallel:
+        proceed("agent_peak_detection", analyses)
+        workflow.add_edge(analyses, "agent_report")
+    else:
+        proceed("agent_peak_detection", ["agent_phase_identification"])
+        workflow.add_edge("agent_phase_identification", "agent_orientation")
+        workflow.add_edge("agent_orientation", "agent_report")
     workflow.add_edge("agent_report", "agent_supervisor")
     workflow.add_edge("agent_supervisor", END)
-
-    # Compile
-    checkpointer = InMemorySaver()
-
-    compiled = workflow.compile(
-        checkpointer=checkpointer,
-        interrupt_before=[
-            "agent_calibration",
-            "agent_integration",
-            "agent_phase_identification",
-        ],
+    return workflow.compile(
+        checkpointer=InMemorySaver() if interactive else None,
+        interrupt_before=list(_REVIEW_GATES) if interactive else [],
     )
 
-    logger.info("Basic graph compiled: %d nodes", 8)
-    return compiled
+
+def build_giwaxs_graph(checkpoint_path: str = ":memory:") -> CompiledStateGraph:
+    """Interactive sequential graph. Keep the graph and thread for all three reviews."""
+    return _build_graph(parallel=False, interactive=True, checkpoint_path=checkpoint_path)
 
 
-# ===========================================================================
-# Graph: Full Pipeline with Parallel Fan-out
-# ===========================================================================
+def build_pipeline_with_parallel_fanout(checkpoint_path: str = ":memory:") -> CompiledStateGraph:
+    """Interactive graph with phase and orientation analysis in parallel after detection."""
+    return _build_graph(parallel=True, interactive=True, checkpoint_path=checkpoint_path)
 
-def build_pipeline_with_parallel_fanout(
-    checkpoint_path: str = ":memory:",
-) -> StateGraph:
-    """Build the full pipeline with Send-based parallel fan-out.
-
-    Flow:
-        Ingestion → Calibration → Integration
-        → [PeakDetection ‖ Orientation] (parallel via Send)
-        → PhaseID → Report → Supervisor → END
-
-    HITL interrupt gates:
-        - agent_calibration (gate 1)
-        - agent_integration (gate 2)
-        - agent_phase_identification (gate 3)
-
-    Args:
-        checkpoint_path: SQLite checkpoint DB path.
-
-    Returns:
-        Compiled StateGraph with parallel execution.
-    """
-    workflow = StateGraph(GIWAXSState)
-
-    # Add all nodes
-    workflow.add_node("agent_ingestion", agent_ingestion)
-    workflow.add_node("agent_calibration", agent_calibration)
-    workflow.add_node("agent_integration", agent_integration)
-    workflow.add_node("agent_peak_detection", agent_peak_detection)
-    workflow.add_node("agent_phase_identification", agent_phase_identification)
-    workflow.add_node("agent_orientation", agent_orientation)
-    workflow.add_node("agent_report", agent_report)
-    workflow.add_node("agent_supervisor", agent_supervisor)
-
-    # Entry
-    workflow.add_edge(START, "agent_ingestion")
-
-    # Ingestion → Calibration
-    workflow.add_conditional_edges(
-        "agent_ingestion", _route_after_ingestion,
-        {"calibration": "agent_calibration", "fail": END},
-    )
-
-    # Calibration → Integration
-    workflow.add_conditional_edges(
-        "agent_calibration", _route_after_calibration,
-        {"integration": "agent_integration", "pause": END},
-    )
-
-    # Integration → Send API (parallel fan-out to peaks + orientation)
-    workflow.add_conditional_edges(
-        "agent_integration",
-        fan_out_peaks_and_orientation,
-        ["agent_peak_detection", "agent_orientation"],
-    )
-
-    # Both parallel branches → Phase ID (results merge via operator.add reducer)
-    workflow.add_edge("agent_peak_detection", "agent_phase_identification")
-    workflow.add_edge("agent_orientation", "agent_phase_identification")
-
-    # Phase ID → Report
-    workflow.add_conditional_edges(
-        "agent_phase_identification", _route_after_phase_id,
-        {"report": "agent_report", "pause": END},
-    )
-
-    # Report → Supervisor → END
-    workflow.add_edge("agent_report", "agent_supervisor")
-    workflow.add_edge("agent_supervisor", END)
-
-    # Compile
-    checkpointer = InMemorySaver()
-
-    compiled = workflow.compile(
-        checkpointer=checkpointer,
-        interrupt_before=[
-            "agent_calibration",
-            "agent_integration",
-            "agent_phase_identification",
-        ],
-    )
-
-    logger.info("Parallel fan-out graph compiled: %d nodes", 8)
-    return compiled
-
-
-# ===========================================================================
-# CLI Entry Point
-# ===========================================================================
 
 def run_pipeline(
     image_path: str,
@@ -297,27 +154,14 @@ def run_pipeline(
     checkpoint_path: str = ":memory:",
     use_parallel: bool = True,
 ) -> dict[str, Any]:
-    """Run the full GIWAXS analysis pipeline on a single image.
+    """Run a batch analysis and return the accumulated state, including quality pauses.
 
-    Args:
-        image_path: Path to detector image.
-        poni_path: Path to .poni calibration file (optional).
-        incident_angle: Grazing incidence angle (degrees).
-        wavelength: X-ray wavelength (A). Auto-detected from header if None.
-        calibrant: Calibration standard name.
-        checkpoint_path: SQLite checkpoint DB path.
-        use_parallel: Use parallel fan-out (peak detection + orientation concurrently).
-
-    Returns:
-        Final GIWAXSState dict with all results.
+    Supply a detector frame, its matching .poni, an angle in degrees and optionally
+    a wavelength in angstroms. For manual stage approvals use an interactive builder.
+    This entry point does not persist detector data or resume a review checkpoint.
     """
-    if use_parallel:
-        graph = build_pipeline_with_parallel_fanout(checkpoint_path)
-    else:
-        graph = build_giwaxs_graph(checkpoint_path)
-
-    # Build initial state
-    initial_state: dict[str, Any] = {
+    graph = _build_graph(parallel=use_parallel, interactive=False, checkpoint_path=checkpoint_path)
+    initial_state = {
         "raw_image_path": image_path,
         "incident_angle": incident_angle,
         "wavelength": wavelength,
@@ -327,110 +171,34 @@ def run_pipeline(
         "human_pending": False,
         "human_feedback": None,
         "pipeline_status": "running",
-        "detected_peaks": [],
-        "phases": [],
-        "orientations": [],
-        "messages": [],
     }
-
     if poni_path:
-        initial_state["calibration"] = {
-            "poni_path": poni_path,
-            "residual_2theta": 0.0,
-            "geometry_params": {},
-            "detector_name": "unknown",
-            "pixel_size": 0.0,
-        }
+        initial_state["calibration"] = {"poni_path": poni_path}
+    return graph.invoke(initial_state)
 
-    # Run the graph
-    config = {"configurable": {"thread_id": "giwaxs-run-1"}}
-
-    final_state = None
-    interrupted = False
-    for step_output in graph.stream(initial_state, config):
-        # Handle both stream formats and __interrupt__ events
-        if isinstance(step_output, tuple):
-            node_state = step_output[-1]
-            node_name = step_output[0] if isinstance(step_output[0], str) else "unknown"
-        else:
-            keys = list(step_output.keys())
-            # LangGraph interrupt event
-            if "__interrupt__" in keys:
-                logger.info("Pipeline interrupted (HITL gate)")
-                interrupted = True
-                # Get current state from the graph checkpoint
-                current = graph.get_state(config)
-                if current and current.values:
-                    final_state = current.values
-                    if current.values.get("human_pending"):
-                        logger.info("Awaiting human review")
-                break
-            node_name = keys[0]
-            node_state = step_output[node_name]
-
-        logger.info("Node %s completed", node_name)
-        final_state = node_state
-
-        # Check for interrupt/pause/fail
-        if isinstance(node_state, dict):
-            if node_state.get("human_pending"):
-                logger.info("Pipeline paused for human review at node %s", node_name)
-                break
-            if node_state.get("pipeline_status") == "failed":
-                logger.error("Pipeline failed at node %s: %s", node_name, node_state.get("error"))
-                break
-
-    # If interrupted before first key agent, auto-approve and continue
-    if interrupted and final_state:
-        logger.info("Auto-resuming after interrupt...")
-        graph.update_state(config, {"human_pending": False})
-        for step_output in graph.stream(None, config):
-            if isinstance(step_output, tuple):
-                final_state = step_output[-1]
-            else:
-                keys = list(step_output.keys())
-                if "__interrupt__" in keys:
-                    current = graph.get_state(config)
-                    if current and current.values:
-                        final_state = current.values
-                    break
-                node_name = keys[0]
-                node_state = step_output[node_name]
-                final_state = node_state
-                if isinstance(node_state, dict):
-                    if node_state.get("pipeline_status") in ("failed", "paused"):
-                        break
-
-    return final_state or {}
-
-
-# ===========================================================================
-# HITL Resume Helper
-# ===========================================================================
 
 def resume_after_human(
-    graph: StateGraph,
+    graph: CompiledStateGraph,
     config: dict[str, Any],
     human_decision: dict[str, Any],
 ) -> dict[str, Any]:
-    """Resume pipeline after human review at an interrupt gate.
+    """Advance one pending interactive gate, only on explicit approval.
 
-    Args:
-        graph: The compiled StateGraph.
-        config: The config dict with thread_id.
-        human_decision: Human's decision, e.g. {"approved": True, "adjustments": {...}}.
-
-    Returns:
-        Final state after resumption.
+    A quality pause with no scheduled nodes requires a fresh run with reviewed inputs.
     """
-    graph.update_state(config, {"human_feedback": human_decision, "human_pending": False})
+    snapshot = graph.get_state(config)
+    if not any(name in _REVIEW_GATES for name in snapshot.next):
+        raise ValueError(
+            "No pending review gate on this thread. Start a new run for changed inputs."
+        )
+    if human_decision.get("adjustments"):
+        raise ValueError("Start a new run with the reviewed inputs to apply adjustments.")
+    if human_decision.get("approved") is True:
+        graph.update_state(config, {"human_feedback": human_decision, "human_pending": False})
+        graph.invoke(None, config)
+        snapshot = graph.get_state(config)
 
-    final_state = None
-    for step_output in graph.stream(None, config):
-        if isinstance(step_output, tuple):
-            final_state = step_output[-1]
-        else:
-            node_name = list(step_output.keys())[0]
-            final_state = step_output[node_name]
-
-    return final_state or {}
+    values = dict(snapshot.values)
+    if snapshot.next:
+        values.update(pipeline_status="paused", human_pending=True)
+    return values
