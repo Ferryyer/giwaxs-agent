@@ -47,11 +47,14 @@ def load_calibration(poni_path: str) -> dict[str, Any]:
         poni_path: Path to .poni file
 
     Returns:
-        dict with: ai (AzimuthalIntegrator), geometry_params (dict), wavelength (float)
+        The integrator and its geometry stay in SI units. Public wavelength is
+        in angstroms and pixel_size (the first detector axis) in millimetres.
     """
     import pyFAI
     import pyFAI.detectors
     ai = pyFAI.load(poni_path)
+    wavelength_m = ai.wavelength
+    pixel_m = ai.pixel1
 
     detector_name = ai.detector.name if hasattr(ai.detector, 'name') else "unknown"
 
@@ -65,9 +68,9 @@ def load_calibration(poni_path: str) -> dict[str, Any]:
             "rot2": getattr(ai, "rot2", 0.0),
             "rot3": getattr(ai, "rot3", 0.0),
         },
-        "wavelength": getattr(ai, "wavelength", None) or getattr(ai, "_wavelength", None),
+        "wavelength": wavelength_m * 1e10 if wavelength_m is not None else None,
         "detector": detector_name,
-        "pixel_size": getattr(ai, "pixel1", None),
+        "pixel_size": pixel_m * 1e3 if pixel_m is not None else None,
         "poni_path": str(poni_path),
     }
 
@@ -125,7 +128,7 @@ def integrate_giwaxs_2d(
 ) -> dict[str, Any]:
     """GIWAXS-specific 2D integration via FiberIntegrator.
 
-    Promotes AzimuthalIntegrator → FiberIntegrator via pronate().
+    Returns intensity indexed by [out-of-plane, in-plane] with both axes in Å⁻¹.
 
     Args:
         data: 2D detector image
@@ -141,18 +144,25 @@ def integrate_giwaxs_2d(
     fiber_ai = ai.promote("FiberIntegrator")
     result = fiber_ai.integrate2d_grazing_incidence(
         data,
-        npt_radial=npt_qip,
-        npt_azimuthal=npt_qoop,
-        incident_angle=incident_angle,
+        npt_ip=npt_qip,
+        npt_oop=npt_qoop,
+        unit_ip="qip_A^-1",
+        unit_oop="qoop_A^-1",
+        # Older pyFAI releases accept radians only.
+        incident_angle=np.deg2rad(incident_angle),
         mask=mask,
     )
-    q_ip = result.inplane
-    q_oop = result.outofplane
-    intensity = result.intensity
+    # Earlier FiberIntegrator releases returned a regular Integrate2dResult.
+    q_ip = result.inplane if hasattr(result, "inplane") else result.radial
+    q_oop = result.outofplane if hasattr(result, "outofplane") else result.azimuthal
+    if result.intensity.shape != (npt_qoop, npt_qip) or (
+        len(q_ip) != npt_qip or len(q_oop) != npt_qoop
+    ):
+        raise ValueError("Unexpected pyFAI grid: expected one row per q_oop and column per q_ip")
     return {
         "q_ip": q_ip,
         "q_oop": q_oop,
-        "intensity": intensity.T,  # (npt_qoop, npt_qip)
+        "intensity": result.intensity,
         "incident_angle": incident_angle,
     }
 

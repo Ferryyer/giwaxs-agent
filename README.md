@@ -111,6 +111,21 @@ result = run_pipeline(
 print(result["pipeline_status"])
 ```
 
+### 二维坐标与单位 / Reciprocal-space coordinates
+
+传给 `integrate_giwaxs_2d` 的入射角用度。返回的 `q_ip`、`q_oop` 与一维 q 均用 Å⁻¹，
+强度数组的行对应面外坐标，列对应面内坐标。校准结果的 `wavelength` 用 Å，
+`pixel_size` 用毫米。底层 pyFAI 对象仍保留原有 SI 单位。
+
+The 2D integration helper takes the incident angle in degrees. Both axes are in Å⁻¹.
+Index intensity as `intensity[oop_index, ip_index]`. A request for 121 in-plane bins
+and 83 out-of-plane bins returns an array of shape `(83, 121)`.
+
+**旧结果复核 / Earlier results**　旧版可能使用 pyFAI 默认分箱和单位，并转置二维强度。
+请使用原始图像及对应校准重新计算二维图和依赖它的取向结果。
+Reprocess earlier 2D maps and derived orientation results with the original matched
+calibration. Rescaling the axes alone cannot correct an angle or axis-order error.
+
 ## 校准文件
 
 `configs/calibration.example.yaml` 只描述字段格式，不包含任何真实仪器参数。已有 Fit2D 风格 Excel 记录时，可转换为 `.poni`：
