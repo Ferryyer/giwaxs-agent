@@ -18,7 +18,7 @@ npx skills add Ferryyer/giwaxs-agent
 
 - 8 节点 LangGraph 分析工作流；
 - pyFAI、fabio、silx、SciPy 和 lmfit 驱动的确定性分析；
-- 峰检测与取向分析并行扇出；
+- 峰检测后并行计算候选物相和取向，两项结果都到齐后生成报告；
 - `.chi` 文件的 2θ、q(Å⁻¹) 和 Q(nm⁻¹) 解析；
 - 本地钙钛矿相数据库匹配；
 - 三规则峰过滤与人工审核门；
@@ -30,11 +30,9 @@ npx skills add Ferryyer/giwaxs-agent
 ## 管线
 
 ```text
-Ingestion → Calibration → Integration
-                           ├─ Peak Detection ─┐
-                           └─ Orientation ────┤
-                                             ↓
-                         Phase ID → Report → Supervisor
+Ingestion → Calibration → Integration → Peak Detection
+                                         ├─ Phase ID ─────┐
+                                         └─ Orientation ──┴→ Report → Supervisor
 ```
 
 校准缺失、积分失败、峰质量不足或相鉴定歧义时，工作流会暂停或标记人工复核，而不是静默猜测。
@@ -127,8 +125,21 @@ result = run_pipeline(
     incident_angle=0.15,
     wavelength=1.0,
 )
-print(result["pipeline_status"])
+print(result["pipeline_status"], result.get("error"))
+if result.get("report"):
+    print(result["report"]["summary"])
 ```
+
+`run_pipeline` 返回本次运行累积的状态。`completed` 表示计算流程结束，`paused` 表示需要复核，
+`failed` 表示输入读取失败。缺少与图像匹配的校准时，流程在积分前停止。物相候选存在歧义时
+可能已有初步报告，须核对 `human_pending` 和 `quality`。`use_parallel=False` 可串行执行同一组分析。
+
+The batch API returns the accumulated state, including any provisional report.
+Check the status and review flags before interpreting candidate phases. For manual approval
+before calibration, integration and phase analysis, use the
+[interactive graph](skills/giwaxs-agent/references/pipeline.md).
+Its checkpoints live in memory for the lifetime of the graph. The legacy
+`checkpoint_path` argument does not save files.
 
 ### 二维坐标与单位 / Reciprocal-space coordinates
 

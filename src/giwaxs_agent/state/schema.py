@@ -131,6 +131,7 @@ class GIWAXSState(TypedDict, total=False):
     # ---- Control Flow ----
     retry_count: int
     error: Optional[str]
+    orientation_error: Optional[str]       # separate channel for concurrent branch errors
     messages: Annotated[list[Any], add_messages]
     human_pending: bool                    # True when awaiting human input
     human_feedback: Optional[dict[str, Any]]

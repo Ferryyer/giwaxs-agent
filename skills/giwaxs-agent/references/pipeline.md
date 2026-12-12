@@ -25,7 +25,7 @@ from giwaxs_agent.workflows.graph import run_pipeline
 
 result = run_pipeline(
     image_path="data/raw/sample.tiff",
-    poni_path="data/calibration/beamline.poni",  # 可选
+    poni_path="data/calibration/frame.poni",  # 与本次图像对应
     incident_angle=0.15,
     wavelength=1.24,
     calibrant="LaB6",
@@ -41,25 +41,36 @@ if result.get("phases"):
         print(f"  {ph['name']}: {ph['matching_score']:.2%}")
 ```
 
-## HITL 恢复
+## 交互审核和恢复
 
-管线在 interrupt 门暂停后：
+批处理入口 `run_pipeline` 在输入和质量检查允许时执行到报告阶段。需要每一步人工确认时，
+改用交互图。每次新分析使用新的线程 ID，保留同一个图对象和配置。检查点只保存在内存中。
 
 ```python
-from giwaxs_agent.workflows.graph import (
-    build_pipeline_with_parallel_fanout,
-    resume_after_human,
-)
+from uuid import uuid4
+from giwaxs_agent.workflows import build_pipeline_with_parallel_fanout, resume_after_human
 
 graph = build_pipeline_with_parallel_fanout()
-config = {"configurable": {"thread_id": "giwaxs-run-1"}}
-
-# 人工决定后恢复
-result = resume_after_human(
-    graph, config,
-    human_decision={"approved": True, "adjustments": {}},
-)
+config = {"configurable": {"thread_id": uuid4().hex}}
+result = graph.invoke({
+    "raw_image_path": "data/raw/sample.tiff",
+    "calibration": {"poni_path": "data/calibration/frame.poni"},
+    "incident_angle": 0.15,
+}, config)
+snapshot = graph.get_state(config)
+print(snapshot.next, snapshot.values.get("error"))
 ```
+
+查看当前证据，并取得本关明确批准后才执行下面一段。每次只前进一关。
+
+```python
+result = resume_after_human(graph, config, human_decision={"approved": True})
+print(result.get("pipeline_status"), graph.get_state(config).next)
+```
+
+静态审核点分别位于校准、积分、物相分析之前。拒绝或未明确批准时不会继续执行。
+若 `next` 为空且状态为 `paused`，说明本轮已在质量检查处停止。核对输入和结论，修改输入后另起一轮。
+传入非默认 `checkpoint_path` 会提示不支持写入文件。
 
 ## 状态 Schema 速查
 
@@ -145,15 +156,9 @@ result = resume_after_human(
 | `agent_report` | report, quality, pipeline_status |
 | `agent_supervisor` | pipeline_status, human_pending |
 
-## 路由函数
+## 执行顺序
 
-| 函数 | 决策 |
-|------|------|
-| `_route_after_ingestion` | calibration / fail |
-| `_route_after_calibration` | integration / pause |
-| `_route_after_integration` | peaks / pause |
-| `_route_after_peaks` | phase_id / pause |
-| `_route_after_phase_id` | report / pause |
-| `fan_out_peaks_and_orientation` | Send → [peak_detection, orientation] |
-| `router_after_integration` | parallel_fanout / human_review |
-| `router_peak_quality` | phase_id / human_review |
+图像读取失败时结束。缺少对应校准、积分失败、没有有效二维强度或峰质量不足时，
+暂停并保留已完成的中间结果。检测到峰之后才执行物相和取向分析。
+并行图等待两项分析都完成再生成一次报告，串行图按物相、取向的顺序执行。
+任一分支报错都会保留错误并暂停。物相歧义或质量不足时，保留初步报告供人工复核。
