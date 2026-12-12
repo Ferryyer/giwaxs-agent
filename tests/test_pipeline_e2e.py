@@ -65,7 +65,7 @@ def create_synthetic_giwaxs_image(
 
     # Add Poisson noise
     if add_noise:
-        image = np.random.poisson(np.maximum(image, 1)).astype(np.float64)
+        image = np.random.default_rng(42).poisson(np.maximum(image, 1)).astype(np.float64)
 
     metadata = {
         "wavelength": wavelength,
@@ -185,7 +185,9 @@ def test_full_pipeline_with_synthetic_data():
             "orientations": [],
         }
         cal_result = agent_calibration(cal_state)
-        cal = cal_result.get("calibration", {})
+        assert cal_result.get("calibration"), cal_result.get("error")
+        cal = cal_result["calibration"]
+        assert np.isclose(cal["geometry_params"]["dist"], meta["distance"])
         print(f"  Calibration loaded: detector={cal.get('detector_name', 'unknown')}")
         print(f"  Geometry: dist={cal.get('geometry_params', {}).get('dist', 'N/A')}")
         print(f"  Wavelength: {cal_result.get('wavelength', 'N/A')} A")
@@ -208,17 +210,16 @@ def test_full_pipeline_with_synthetic_data():
             "orientations": [],
         }
         int_result = agent_integration(int_state)
-        recip = int_result.get("reciprocal_map", {})
-        if recip:
-            print(f"  Reciprocal map: q_ip=[{recip['q_ip'].min():.3f}, {recip['q_ip'].max():.3f}] A^-1")
-            print(f"  q_oop=[{recip['q_oop'].min():.3f}, {recip['q_oop'].max():.3f}] A^-1")
-            print(f"  Intensity shape: {recip['intensity'].shape}")
-        else:
-            print(f"  WARNING: Integration failed: {int_result.get('error')}")
+        assert not int_result.get("error"), int_result.get("error")
+        recip = int_result["reciprocal_map"]
+        assert recip["intensity"].shape == (len(recip["q_oop"]), len(recip["q_ip"]))
+        assert np.any(np.isfinite(recip["intensity"]) & (recip["intensity"] > 0))
+        print(f"  Intensity shape: {recip['intensity'].shape}")
 
-        profile_1d = int_result.get("integrated_1d", {})
-        if profile_1d:
-            print(f"  1D profile: q=[{profile_1d['q'].min():.3f}, {profile_1d['q'].max():.3f}], {len(profile_1d['q'])} points")
+        profile_1d = int_result["integrated_1d"]
+        assert len(profile_1d["q"]) == len(profile_1d["I"]) > 0
+        assert np.all(np.diff(profile_1d["q"]) > 0)
+        print(f"  1D profile: {len(profile_1d['q'])} points")
 
         # --- Step 6: Run peak detection + phase ID ---
         print("\n[6/6] AGENT 4+5: Peak Detection → Phase Identification...")
@@ -242,6 +243,9 @@ def test_full_pipeline_with_synthetic_data():
         from giwaxs_agent.agents.nodes import agent_peak_detection
         peak_result = agent_peak_detection(peak_state)
         peaks = peak_result.get("detected_peaks", [])
+        assert peaks, peak_result.get("error")
+        # The strongest synthetic ring is within the detector's q range.
+        assert any(abs(p["q_total"] - meta["peaks"][0][1]) < 0.03 for p in peaks)
         print(f"  Peaks detected: {len(peaks)}")
         for p in peaks[:8]:
             print(f"    q={p['q_total']:.3f} A^-1  d={p['d_spacing']:.2f} A  "
