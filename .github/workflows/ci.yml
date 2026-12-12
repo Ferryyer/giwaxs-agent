@@ -13,6 +13,10 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      MPLBACKEND: Agg
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -36,8 +40,9 @@ jobs:
           assert len(BraggFilter().reflections) > 10
           PY
       - name: Run synthetic detector and profile tests on CPU
-        env:
-          MPLBACKEND: Agg
-          OPENBLAS_NUM_THREADS: "1"
-          OMP_NUM_THREADS: "1"
         run: python -m pytest -q
+      - name: Check the oldest supported pyFAI coordinate API
+        if: matrix.python-version == '3.12'
+        run: |
+          python -m pip install 'pyFAI==2025.1.0'
+          python -m pytest -q tests/test_reciprocal_coordinates.py
