@@ -45,15 +45,17 @@ def subtract_background_snip(intensity: ndarray) -> ndarray:
 
 ### detect_peaks_1d
 ```python
-def detect_peaks_1d(q: ndarray, I: ndarray, prominence: float = 3.0,
-                     min_snr: float = 2.0) -> list[dict]:
-    """1D 峰检测 (scipy find_peaks)。返回 [{q_total, intensity, fwhm_q, confidence, ...}]"""
+def detect_peaks_1d(q: ndarray, intensity: ndarray, prominence: float = 3.0,
+                    width: float = 3.0, min_snr: float = 2.0) -> list[dict]:
+    """SciPy 峰检测。fwhm_q 是按实际 q 网格插值的半突出度宽度。"""
 ```
 
 ### fit_peak_profile
 ```python
-def fit_peak_profile(q: ndarray, I: ndarray, q_center: float) -> dict:
-    """lmfit pseudo-Voigt 峰精修。返回 {q, area, fwhm, r_squared}"""
+def fit_peak_profile(q: ndarray, intensity: ndarray, q_center: float, window: float = 0.05) -> dict:
+    """先检查 success。成功时返回 q、fwhm、eta、窗口内积分 area 和中心标准误 q_err。
+    失败时返回 reason 和输入中心，宽度、混合比例、积分与标准误为 None。
+    """
 ```
 
 ### match_phases_database

@@ -200,7 +200,7 @@ def detect_peaks_1d(
     width: float = 3.0,
     min_snr: float = 2.0,
 ) -> list[dict[str, Any]]:
-    """Classical 1D peak finding on integrated profile via scipy + lmfit.
+    """Find peaks in an integrated profile with SciPy.
 
     Args:
         q: q-vector (A^-1)
@@ -210,7 +210,8 @@ def detect_peaks_1d(
         min_snr: Minimum signal-to-noise ratio
 
     Returns:
-        List of peak dicts with q, intensity, fwhm, confidence
+        Detections with q_total, intensity, fwhm_q (width at half prominence)
+        and confidence.
     """
     from scipy.signal import find_peaks
 
@@ -226,8 +227,13 @@ def detect_peaks_1d(
         rel_height=0.5,
     )
 
+    # SciPy returns fractional sample positions at half prominence. Convert both
+    # edges on the actual q grid, which need not be uniformly spaced.
+    samples = np.arange(len(q))
+    left = np.interp(properties["left_ips"], samples, q)
+    right = np.interp(properties["right_ips"], samples, q)
     peaks = []
-    for idx in peak_indices:
+    for i, idx in enumerate(peak_indices):
         snr = intensity[idx] / noise_std if noise_std > 0 else float("inf")
         if snr < min_snr:
             continue  # SNR filter — was previously calculated but never applied
@@ -236,8 +242,7 @@ def detect_peaks_1d(
             "q_xy": 0.0,
             "q_z": 0.0,
             "intensity": float(intensity[idx]),
-            "fwhm_q": float(properties["widths"][np.where(peak_indices == idx)[0][0]]
-                           * (q[1] - q[0]) if len(q) > 1 else 0.0),
+            "fwhm_q": float(abs(right[i] - left[i])),
             "confidence": min(snr / 10.0, 1.0),
         })
 
@@ -259,35 +264,59 @@ def fit_peak_profile(
         window: Fitting window half-width (A^-1)
 
     Returns:
-        {"q": float, "fwhm": float, "eta": float, "area": float, "q_err": float}
+        A success flag, center, FWHM, Lorentzian fraction, fitted area inside
+        the window and center standard error. An unavailable estimate is None.
+        On failure only the input center is retained, with a diagnostic reason.
     """
     from lmfit.models import PseudoVoigtModel
-    import lmfit
+    from scipy.integrate import trapezoid
 
-    # Extract region around peak
-    mask = (q > q_center - window) & (q < q_center + window)
-    q_region = q[mask]
-    I_region = intensity[mask]
+    def unavailable(reason: str) -> dict[str, Any]:
+        return {
+            "success": False, "reason": reason, "q": float(q_center),
+            "fwhm": None, "eta": None, "area": None, "q_err": None,
+        }
 
-    if len(q_region) < 5:
-        return {"q": q_center, "fwhm": 0.0, "eta": 0.5, "area": float(np.max(intensity)), "q_err": np.nan}
+    q = np.asarray(q, dtype=float)
+    intensity = np.asarray(intensity, dtype=float)
+    if q.ndim != 1 or q.shape != intensity.shape:
+        raise ValueError("q and intensity must be matching 1D arrays")
+    if not np.isfinite(q_center) or not np.isfinite(window) or window <= 0:
+        raise ValueError("a finite peak center and a positive finite window are required")
+
+    mask = (q > q_center - window) & (q < q_center + window) & np.isfinite(intensity)
+    if np.count_nonzero(mask) < 5:
+        return unavailable("insufficient_points")
+    order = np.argsort(q[mask])
+    q_region = q[mask][order]
+    I_region = intensity[mask][order]
+    if np.any(np.diff(q_region) <= 0) or np.ptp(I_region) == 0:
+        return unavailable("degenerate_profile")
 
     model = PseudoVoigtModel()
-    params = model.guess(I_region, x=q_region)
-    params["center"].set(value=q_center, min=q_center - window / 2, max=q_center + window / 2)
-
     try:
-        result = model.fit(I_region, params, x=q_region)
-        return {
-            "q": float(result.params["center"].value),
-            "fwhm": float(result.params["fwhm"].value),
-            "eta": float(result.params["fraction"].value),
-            "area": float(np.trapz(result.best_fit, q_region)),
-            "q_err": float(result.params["center"].stderr or 0.0),
-        }
-    except Exception:
-        # Peak fitting failed — return raw detection values as fallback
-        return {"q": q_center, "fwhm": 0.0, "eta": 0.5, "area": float(np.max(I_region)), "q_err": np.nan}
+        params = model.guess(I_region, x=q_region)
+        params["center"].set(value=q_center, min=q_center - window / 2, max=q_center + window / 2)
+        # Use explicit bounds. The default transformed fit can leave the center
+        # stuck at its initial value when it is exactly midway between the bounds.
+        result = model.fit(I_region, params, x=q_region, method="least_squares")
+    except (ValueError, RuntimeError, ArithmeticError, np.linalg.LinAlgError):
+        return unavailable("fit_failed")
+    if not result.success:
+        return unavailable("fit_failed")
+
+    center = result.params["center"]
+    width = float(result.params["fwhm"].value)
+    fraction = float(result.params["fraction"].value)
+    area = float(trapezoid(result.best_fit, x=q_region))
+    if not np.all(np.isfinite([center.value, width, fraction, area])) or width <= 0:
+        return unavailable("invalid_fit")
+    return {
+        "success": True, "q": float(center.value), "fwhm": width,
+        "eta": fraction, "area": area,
+        "q_err": (float(center.stderr)
+                  if center.stderr is not None and np.isfinite(center.stderr) else None),
+    }
 
 
 # ===========================================================================
