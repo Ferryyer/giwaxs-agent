@@ -281,10 +281,10 @@ def agent_peak_detection(state: GIWAXSState) -> dict[str, Any]:
                     "q_total": refined["q"],
                     "d_spacing": d,
                     "intensity": rp["intensity"],
-                    "fwhm_q": refined["fwhm"],
+                    "fwhm_q": refined["fwhm"] if refined["success"] else rp["fwhm_q"],
                     "confidence": rp["confidence"],
                     "character": "ring",
-                    "method": "lmfit",
+                    "method": "lmfit" if refined["success"] else "scipy",
                 }
                 detected.append(peak)
 

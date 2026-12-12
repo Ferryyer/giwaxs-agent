@@ -307,20 +307,16 @@ class PipelineRunner:
         else:
             refined_peaks = []
             for rp in raw_peaks:
-                try:
-                    fit = fit_peak_profile(q_arr, I_bg, rp["q_total"], rp["fwhm_q"])
-                    refined_peaks.append({
-                        "q_total": fit.get("q", rp["q_total"]),
-                        "intensity": fit.get("area", rp["intensity"]),
-                        "fwhm_q": fit.get("fwhm", rp["fwhm_q"]),
-                        "confidence": rp["confidence"],
-                        "d_spacing": (2 * np.pi / fit.get("q", rp["q_total"])
-                                      if fit.get("q", rp["q_total"]) > 0 else 0),
-                    })
-                except Exception as e:
-                    logger.debug("Peak refinement failed for q=%.4f: %s — using raw",
-                                 rp.get("q_total", 0), e)
-                    refined_peaks.append(rp)
+                fit = fit_peak_profile(q_arr, I_bg, rp["q_total"], rp["fwhm_q"])
+                position = fit["q"]
+                refined_peaks.append({
+                    **rp,
+                    "q_total": position,
+                    "area": fit["area"],
+                    "fwhm_q": fit["fwhm"] if fit["success"] else rp["fwhm_q"],
+                    "method": "lmfit" if fit["success"] else "scipy",
+                    "d_spacing": 2 * np.pi / position if position > 0 else 0,
+                })
 
         return {
             "sample_id": (tiff_path.name if isinstance(tiff_path, Path)

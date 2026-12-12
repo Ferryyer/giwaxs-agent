@@ -41,7 +41,10 @@ Ingestion → Calibration → Integration
 
 ## 安装
 
-需要 Python 3.11–3.13。
+需要 Python 3.11–3.13。使用 Python 3.13 时，核心依赖要求 NumPy 2.1 或更新的 2.x 版本。
+可选组件有各自的依赖限制。
+
+The core pipeline supports Python 3.11–3.13. On Python 3.13, use NumPy 2.1 or newer in the 2.x series.
 
 ```sh
 git clone https://github.com/Ferryyer/giwaxs-agent.git
@@ -63,6 +66,22 @@ python3 -m pip install -e '.[vlm]'
 # Gradio 页面
 python3 -m pip install -e '.[ui]'
 ```
+
+### 检查峰拟合 / Check peak fits
+
+```sh
+python -m pytest -q tests/test_peak_profiles.py
+```
+
+测试使用已知中心和半高宽的合成峰，不需要实验文件。单峰拟合返回 `success`。
+拟合成功时 `area` 是拟合曲线在选定窗口内对 q 的积分，`intensity` 保留检测到的峰高。
+拟合失败时面积和拟合宽度为 `None`，峰检测节点保留 SciPy 的半突出度宽度并标明 `method="scipy"`。
+半突出度宽度和拟合半高宽口径不同，分析前请核对来源。
+
+Earlier builds could silently report zero width and a peak height as the area when
+`numpy.trapz` was unavailable. Refit affected profiles before comparing widths or areas.
+Check `success` on `fit_peak_profile` and `method` on detected peaks. A SciPy fallback
+uses width at half prominence. A successful lmfit result reports fitted FWHM.
 
 ## 准备自己的数据
 

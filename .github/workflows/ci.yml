@@ -20,7 +20,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12"]
+        include:
+          - python-version: "3.11"
+            numpy: "numpy==1.24.4"
+          - python-version: "3.12"
+            numpy: "numpy==2.0.2"
+          - python-version: "3.13"
+            numpy: "numpy>=2.4,<3"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,9 +35,9 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install package and test tools
-        run: python -m pip install '.[dev]'
+        run: python -m pip install --only-binary=numpy '.[dev]' '${{ matrix.numpy }}'
       - name: Check for syntax and name errors
-        run: ruff check --select E9,F63,F7,F82 src tests
+        run: ruff check --select E9,F63,F7,F82 src tests scripts/loop_v2.py
       - name: Check installed phase data outside the source tree
         working-directory: ${{ runner.temp }}
         run: |

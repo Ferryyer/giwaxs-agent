@@ -113,7 +113,7 @@ class GIWAXSState(TypedDict, total=False):
 | 报告生成 | Claude Code Agent (零外部 API) | 读 JSON → 自然语言 |
 | VLM (微调·可选) | Qwen2.5-VL-7B LoRA | 未来阶段, 图像模式识别 |
 | 合成数据 | pygidSIM + domain randomization | — |
-| Python | 3.11 | numpy<2.1 |
+| Python | 3.11–3.13 | NumPy ≥1.24 且 <3。Python 3.13 需要 NumPy ≥2.1 |
 
 ## 错误处理策略
 
