@@ -112,7 +112,25 @@ python3 scripts/analyze_image.py data/raw/sample.tiff \
   --wavelength 1.0
 ```
 
-`--chi-space` 可选 `2theta`、`q_nm` 或 `q_A`。Q(nm⁻¹) 转换为 q(Å⁻¹) 时应除以 10。
+使用 `--chi` 时请明确传入 `--chi-space 2theta`、`--chi-space q_nm` 或 `--chi-space q_A`。
+Q(nm⁻¹) 转换为 q(Å⁻¹) 时除以 10。文件缺失时脚本会停止。直接积分探测器图时，脚本核对
+`--wavelength` 与校准文件中的波长，后者缺失时使用本次提供的波长，不写回校准文件。
+
+**单图结果复核。** 先前的直接积分路径会填入固定宽度 0.02 Å⁻¹，得到约 28.3 nm 的尺寸。
+旧版曲线路径也曾把半突出度宽度当作拟合半高宽。请用对应校准或注明横轴的原始曲线重新拟合。
+
+`--json` 返回的每个峰都保留检测宽度 `width_half_prominence_q`。单图脚本在 q 空间拟合
+伪 Voigt 峰和局部线性背景。拟合失败或峰宽未能分辨时，`fwhm_q` 和 `size_nm` 为 `null`，
+`fit_status` 说明原因。仅用可用的拟合半高宽估算尺寸，沿用 K=0.9。
+半高宽小于 0.005 Å⁻¹ 或估算值超出 2–500 nm 时不报告尺寸。
+仪器和应变展宽未校正，尺寸只供初步核对。
+
+The single-image CLI needs explicit axis units for a `.chi` profile. Refit previous size
+estimates, especially the repeated 28.3 nm value from a fixed detector width. For raw
+profiles, `fit_peak_profile(..., fit_background=True)` fits a local linear background
+alongside the peak and excludes that background from the integrated area. Inspect
+`method`, `fit_status` and `fwhm_q` in each JSON row. The Scherrer estimates use
+K=0.9 without instrument or strain corrections. A missing estimate stays null.
 
 Python API：
 

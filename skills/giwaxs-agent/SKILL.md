@@ -69,7 +69,7 @@ The batch API `run_pipeline` applies quality checks and returns the full state. 
 - Report wavelength, coordinate units, calibration source, thresholds, and uncertainty alongside results.
 - Do not label an automated phase match as confirmed when the leading candidates are close.
 - A PbI2-like peak alone is not enough to prove beam damage; compare against time series, controls, and perovskite peak evolution.
-- Scherrer sizes are approximate and require instrumental broadening considerations.
+- Scherrer sizes are approximate. Check instrument and strain broadening separately. In single-image JSON, retain the fitted width only when `fit_status` is `ok`. Leave unavailable sizes null. Never substitute `width_half_prominence_q` or a fixed width. Refit older CLI estimates from the original profile and geometry.
 - Do not upload experimental data or call external VLM/API services unless the user explicitly requests that action.
 
 ## Reporting
