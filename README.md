@@ -141,6 +141,22 @@ before calibration, integration and phase analysis, use the
 Its checkpoints live in memory for the lifetime of the graph. The legacy
 `checkpoint_path` argument does not save files.
 
+### 物相候选与参考峰覆盖率 / Phase candidates
+
+`matching_score` 表示匹配到的不同参考峰位数除以该候选的不同参考峰位总数。每个候选单独比较，
+观测峰和参考峰一对一配对。程序先最大化容差内的配对数，再最小化总相对误差。默认相对
+d 间距误差须小于 2%，强度不参与打分。完全相同的 d 值只取首个索引。没有匹配的候选不列出。
+
+例如，参考表有两个不同的峰位，三个观测峰都只靠近其中一个，覆盖率就是 1/2。
+旧版可能在这种情况下显示 150%。如使用过旧版分数或索引，请用原始峰表重新匹配。
+
+For each candidate, `matched_peak_indices` and `matched_reference_indices` pair the original
+observations with reference rows. The phase `confidence` field mirrors reference coverage.
+This fraction is a screening metric. It cannot establish the probability or identity of a phase.
+With the bundled settings, fewer than three matches, coverage below 80%, a gap below 0.10
+between the top two scores, or no matches requires review. The graph and single-image CLI
+use the same rule. Verify the reference table for the material under study.
+
 ### 二维坐标与单位 / Reciprocal-space coordinates
 
 传给 `integrate_giwaxs_2d` 的入射角用度。返回的 `q_ip`、`q_oop` 与一维 q 均用 Å⁻¹，

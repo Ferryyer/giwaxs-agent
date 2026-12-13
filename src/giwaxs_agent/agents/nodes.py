@@ -21,7 +21,6 @@ from giwaxs_agent.state.schema import (
     DetectedPeak,
     GIWAXSState,
     OrientationResult,
-    PhaseAssignment,
     QualityMetrics,
     ReciprocalSpaceMap,
 )
@@ -38,6 +37,7 @@ from giwaxs_agent.tools.io_tools import (
     integrate_giwaxs_2d,
     load_calibration,
     match_phases_database,
+    phase_review_required,
     read_detector_image,
     save_calibration,
     subtract_background_snip,
@@ -316,31 +316,14 @@ def agent_phase_identification(state: GIWAXSState) -> dict[str, Any]:
         return {"error": "No peaks for phase identification"}
 
     try:
-        d_spacings = [p["d_spacing"] for p in peaks if p.get("d_spacing", 0) > 0]
-        intensities = [p["intensity"] for p in peaks]
-
-        if not d_spacings:
+        # Keep placeholders so match indices still address the original peak list.
+        d_spacings = [p.get("d_spacing", 0.0) for p in peaks]
+        intensities = [p.get("intensity", 0.0) for p in peaks]
+        if not any(d is not None and np.isfinite(d) and d > 0 for d in d_spacings):
             return {"phases": [], "error": "No valid d-spacings from peaks"}
 
-        # Match against database
-        db_path = _DEFAULT_PHASE_DB
-        candidates = match_phases_database(d_spacings, intensities, str(db_path))
-
-        phases: list[PhaseAssignment] = []
-        for c in candidates:
-            ph: PhaseAssignment = {
-                "name": c["name"],
-                "formula": c.get("formula", ""),
-                "space_group": c.get("space_group", ""),
-                "lattice": c.get("lattice", {}),
-                "matching_score": c["matching_score"],
-                "matched_peak_indices": c.get("matched_peak_indices", []),
-                "confidence": c.get("confidence", 0.0),
-            }
-            phases.append(ph)
-
-        # Flag ambiguity
-        ambiguous = len(phases) > 1 and phases[0]["matching_score"] < 0.8
+        phases = match_phases_database(d_spacings, intensities, str(_DEFAULT_PHASE_DB))
+        ambiguous = phase_review_required(phases)
 
         logger.info(
             "Phase ID: %d candidates, top=%s (score=%.2f), ambiguous=%s",
@@ -483,7 +466,7 @@ def agent_report(state: GIWAXSState) -> dict[str, Any]:
         if cal and cal.get("residual_2theta", 0) > 0:
             cal_quality = max(0.0, 1.0 - cal["residual_2theta"] / 0.02)
 
-        phase_ambiguity = len(phases) > 1 and phases[0].get("matching_score", 0) < 0.8
+        phase_ambiguity = phase_review_required(phases)
 
         # Overall confidence
         peak_conf = np.mean([p["confidence"] for p in peaks]) if peaks else 0.0
@@ -516,8 +499,11 @@ def agent_report(state: GIWAXSState) -> dict[str, Any]:
             top = phases[0]
             summary_parts.append(
                 f"Leading phase candidate {top['name']} ({top['space_group']}), "
-                f"matching score: {top['matching_score']:.2%}"
+                f"reference coverage {top['matching_score']:.2%} "
+                f"({top['matched_count']}/{top['total_ref_peaks']} distinct spacings)"
             )
+        else:
+            summary_parts.append("No matching phase candidates")
         if orientations:
             classes = [o["classification"] for o in orientations]
             edge_on = classes.count("edge-on")

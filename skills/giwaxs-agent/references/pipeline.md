@@ -96,11 +96,19 @@ print(result.get("pipeline_status"), graph.get_state(config).next)
     "formula": str,
     "space_group": str,       # "I4/mcm", "Pm-3m"
     "lattice": {"a": ..., "b": ..., "c": ...},
-    "matching_score": float,  # fraction of peaks matched
-    "matched_peak_indices": list[int],
-    "confidence": float,      # 0–1
+    "matching_score": float,  # fraction of distinct reference positions covered
+    "matched_peak_indices": list[int],       # original observed peak indices
+    "matched_reference_indices": list[int],  # paired reference row indices
+    "matched_count": int,
+    "total_ref_peaks": int,
+    "mean_relative_error": float,
+    "meets_threshold": bool,  # minimum count and coverage for this candidate
+    "confidence": float,      # same coverage, without probability calibration
 }
 ```
+
+先看 `quality.phase_ambiguity_flag` 和 `human_pending`。达到单个候选的最低匹配数及
+覆盖率后，如果前两项分数差小于 0.10，仍需要复核。无有效候选时保留空列表。
 
 ### OrientationResult
 ```python

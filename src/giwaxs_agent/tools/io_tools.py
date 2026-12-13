@@ -14,7 +14,7 @@ from typing import Any, Optional
 
 import numpy as np
 
-from giwaxs_agent.state.schema import DetectedPeak, PhaseAssignment
+from giwaxs_agent.state.schema import PhaseAssignment
 
 
 # ===========================================================================
@@ -476,63 +476,101 @@ def compute_d_spacings(peaks: list[dict[str, Any]]) -> list[float]:
     return [2 * np.pi / p["q_total"] for p in peaks if p.get("q_total", 0) > 0]
 
 
+def _assign_spacings(
+    observations: dict[float, int], references: dict[float, int], tolerance: float
+) -> list[tuple[int, int, float]]:
+    """Maximize distinct matches first, then minimize summed relative error."""
+    from scipy.optimize import linear_sum_assignment
+
+    if not observations or not references:
+        return []
+    observed = np.array(sorted(observations))
+    reference = np.array(sorted(references))
+    with np.errstate(over="ignore"):
+        errors = np.abs(observed[:, None] - reference) / reference
+        eligible = errors < tolerance
+        # A rectangular assignment always has min(rows, columns) pairs.
+        # One invalid pair costs more than every valid pair combined.
+        costs = np.where(eligible, errors / tolerance, min(errors.shape) + 1.0)
+    rows, cols = linear_sum_assignment(costs)
+    return sorted(
+        (observations[observed[i]], references[reference[j]], float(errors[i, j]))
+        for i, j in zip(rows, cols, strict=True) if eligible[i, j]
+    )
+
+
 def match_phases_database(
     d_spacings: list[float],
     peak_intensities: list[float],
     phase_db_path: str,
-    tolerance: float = 0.02,
-) -> list[dict[str, Any]]:
-    """Match detected d-spacings against perovskite phase database.
+    tolerance: float | None = None,
+) -> list[PhaseAssignment]:
+    """Rank phase candidates by one-to-one coverage of distinct reference d-spacings.
 
-    Args:
-        d_spacings: List of observed d-spacings (A)
-        peak_intensities: Corresponding peak intensities
-        phase_db_path: Path to phase database YAML
-        tolerance: Relative d-spacing tolerance
-
-    Returns:
-        List of phase match dicts, sorted by matching_score descending
+    Spacings are in angstroms. Exact duplicates use the first original index.
+    Intensities are retained in the API for compatibility and carry no weight.
+    All matches have relative spacing error strictly below the tolerance.
     """
     import yaml
 
-    with open(phase_db_path) as f:
+    with open(phase_db_path, encoding="utf-8") as f:
         db = yaml.safe_load(f)
+    settings = db.get("matching", {})
+    if tolerance is None:
+        tolerance = settings.get("default_tolerance", 0.02)
+    if not np.isfinite(tolerance) or tolerance <= 0 or isinstance(tolerance, bool):
+        raise ValueError("Relative d-spacing tolerance must be finite and positive")
+    minimum = settings.get("min_matched_peaks", 3)
+    threshold = settings.get("ambiguous_threshold", 0.8)
+    if type(minimum) is not int or minimum < 1:
+        raise ValueError("min_matched_peaks must be a positive integer")
+    if type(threshold) not in (int, float) or not 0 <= threshold <= 1:
+        raise ValueError("ambiguous_threshold must be a fraction between zero and one")
 
-    candidates = []
+    observations: dict[float, int] = {}
+    for i, value in enumerate(d_spacings):
+        if value is not None and np.isfinite(value) and value > 0:
+            observations.setdefault(float(value), i)
+
+    candidates: list[PhaseAssignment] = []
     for phase in db.get("phases", []):
-        ref_ds = phase.get("d_spacings", [])
-        if not ref_ds:
+        references: dict[float, int] = {}
+        for j, entry in enumerate(phase.get("d_spacings", [])):
+            spacing = float(entry[1])
+            if not np.isfinite(spacing) or spacing <= 0:
+                raise ValueError("Reference d-spacings must be finite and positive")
+            references.setdefault(spacing, j)
+        pairs = _assign_spacings(observations, references, tolerance)
+        if not pairs:
             continue
-
-        matched = 0
-        matched_indices = []
-        for i, d in enumerate(d_spacings):
-            for entry in ref_ds:
-                ref_d = entry[1]  # d-spacing is second element: [hkl, d, intensity]
-                if abs(d - ref_d) / ref_d < tolerance:
-                    matched += 1
-                    matched_indices.append(i)
-                    break
-
-        score = matched / len(ref_ds) if ref_ds else 0
-
+        score = len(pairs) / len(references)
         candidates.append({
             "name": phase["name"],
             "formula": phase.get("formula", ""),
             "space_group": phase.get("space_group", ""),
             "lattice": phase.get("lattice", {}),
-            "matching_score": round(score, 3),
-            "matched_peak_indices": matched_indices,
-            "matched_count": matched,
-            "total_ref_peaks": len(ref_ds),
-            "confidence": min(score * 1.2, 1.0) if score > 0.3 else score,
+            "matching_score": score,
+            "matched_peak_indices": [pair[0] for pair in pairs],
+            "matched_reference_indices": [pair[1] for pair in pairs],
+            "mean_relative_error": sum(pair[2] for pair in pairs) / len(pairs),
+            "matched_count": len(pairs),
+            "total_ref_peaks": len(references),
+            "confidence": score,
+            "meets_threshold": len(pairs) >= minimum and score >= threshold,
         })
 
-    # Sort: primary by matching_score, secondary by matched_count (tie-break),
-    # tertiary by confidence. Avoids YAML ordering deciding ties.
-    candidates.sort(key=lambda x: (x["matching_score"], x["matched_count"], x["confidence"]),
-                    reverse=True)
+    candidates.sort(key=lambda c: (
+        -c["matching_score"], -c["matched_count"], c["mean_relative_error"], c["name"]
+    ))
     return candidates
+
+
+def phase_review_required(candidates: list[PhaseAssignment]) -> bool:
+    """Keep weak, absent or closely competing matches available for human review."""
+    if not candidates or not candidates[0].get("meets_threshold", False):
+        return True
+    return (len(candidates) > 1
+            and candidates[0]["matching_score"] < candidates[1]["matching_score"] + 0.10)
 
 
 # ===========================================================================
