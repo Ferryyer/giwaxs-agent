@@ -8,11 +8,22 @@ Configure `configs/loop_v2.yaml` with paths relative to a user-controlled data r
 
 - a unique name;
 - TIFF directory;
-- optional `.chi` directory;
+- the paired `.chi` directory (append `.chi` to the full image filename),
+- a `poni_subdir` of verified matching calibrations for `--independent` (append `.poni` to each full image filename),
 - material label or `unknown`;
 - coordinate type: `2theta`, `q_A`, or `q_nm`.
 
 Use physically or temporally independent datasets for training and validation. Do not tune and report performance on the same frames. Keep a third held-out dataset when final performance claims matter.
+
+Set `beamline.wavelength_angstrom` from the experiment for 2θ profiles. Check
+`--dry-run --independent` for missing filenames. The count alone cannot confirm
+the geometry. Compare full radial q profiles using the corresponding image's
+calibration. The default same-curve check only compares peak settings. Keep
+diagnostic geometry candidates separate from measured calibrations.
+
+Read each round's `comparison_mode`, `n_scored`, `n_errors` and `n_with_matches`.
+Missing matches receive zero position score and null position errors. Incomplete
+rounds retain per-sample diagnostics and stop before updating convergence history.
 
 ## Scoring
 

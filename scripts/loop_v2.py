@@ -1,35 +1,10 @@
 #!/usr/bin/env python3
 """
-Loop Learning v2 — Real learning signal from TIFF + .chi ground truth.
+Compare radial detector integration or peak settings against a declared .chi reference.
 
-Architecture:
-  Raw TIFF → [integrate → detect peaks → phase ID] → pipeline peaks
-                                                          ‖
-                                                     compare Δq, P, R, F1
-                                                          ‖
-                    .chi file → [parse → detect peaks] → ground truth peaks
-                                                          ‖
-                                                     score → classify
-                                                              │
-                                     ┌────────────────────────┼──────────────────┐
-                                     ↓                        ↓                  ↓
-                                  AUTO-ACCEPT             FLAGGED             REJECT
-                                  (score>0.8)          (0.5-0.8)           (<0.5)
-                                                              │
-                                                     tune parameters
-                                                     on held-out set
-                                                              │
-                                                     next round ←──┘
-
-VALIDATION MODES:
-  --independent   Pipeline uses TIFF integration, GT from .chi (TRULY independent)
-                  This is the ONLY mode that measures real pipeline accuracy.
-  (default)       Both pipeline and GT use the SAME .chi file. This measures
-                  PARAMETER CONSISTENCY (does stricter filtering lose real peaks?),
-                  NOT accuracy. F1=1.0 is expected and means nothing — peaks are
-                  from identical data, just with different SNR thresholds.
-                  Use this mode for: parameter sweeps, stability checks.
-                  Do NOT use for: accuracy claims, paper figures.
+Use --independent for the matched detector and reference paths. It requires a
+matching .poni for every image. Agreement alone cannot establish independent accuracy.
+The default mode processes the same reference twice with different peak settings.
 
 Usage:
   python3 scripts/loop_v2.py --dry-run           # List available pairs
@@ -60,15 +35,18 @@ sys.path.insert(0, str(PROJECT / "src"))
 
 from giwaxs_agent.tools.chi_parser import (
     parse_chi_file,
-    convert_2theta_to_q,
+    chi_profile,
+    detection_width,
+    ordered_profile,
     detect_peaks_in_chi,
     match_peaks,
     compute_curve_correlation,
-    estimate_wavelength_from_perovskite,
 )
 from giwaxs_agent.tools.io_tools import (
     read_detector_image,
-    integrate_giwaxs_2d,
+    integrate_1d_profile,
+    load_calibration,
+    resolve_wavelength,
     detect_peaks_1d,
     fit_peak_profile,
     subtract_background_snip,
@@ -83,13 +61,14 @@ class LoopConfig:
     """Loop configuration from loop_v2.yaml."""
     data_root: Path
     datasets: list[dict]
-    wavelength: float = 1.24
-    wavelength_search: bool = True
-    pixel_size_um: float = 59.0
-    detector_distance_mm: float = 200.0
-    incident_angle_deg: float = 0.3
+    wavelength: Optional[float] = None
+    wavelength_search: bool = False
+    pixel_size_um: Optional[float] = None
+    detector_distance_mm: Optional[float] = None
+    incident_angle_deg: Optional[float] = None
     npt_qip: int = 500
     npt_qoop: int = 500
+    npt_1d: int = 1000
     prominence: float = 3.0       # Default for .chi
     min_snr: float = 2.0           # Default for .chi
     prominence_tiff: float = 6.2   # TPE-optimized for TIFF integration
@@ -121,13 +100,14 @@ class LoopConfig:
         return cls(
             data_root=Path(data["new_data_root"]),
             datasets=data["datasets"],
-            wavelength=beam["wavelength_angstrom"],
-            wavelength_search=beam["wavelength_search"],
-            pixel_size_um=beam["pixel_size_um"],
-            detector_distance_mm=beam["detector_distance_mm"],
-            incident_angle_deg=beam["incident_angle_deg"],
+            wavelength=beam.get("wavelength_angstrom"),
+            wavelength_search=beam.get("wavelength_search", False),
+            pixel_size_um=beam.get("pixel_size_um"),
+            detector_distance_mm=beam.get("detector_distance_mm"),
+            incident_angle_deg=beam.get("incident_angle_deg"),
             npt_qip=pipe["integration"]["npt_qip"],
             npt_qoop=pipe["integration"]["npt_qoop"],
+            npt_1d=pipe["integration"].get("npt_1d", 1000),
             prominence=pipe["peak_detection"].get("prominence_chi", pipe["peak_detection"]["prominence"]),
             min_snr=pipe["peak_detection"].get("min_snr_chi", pipe["peak_detection"]["min_snr"]),
             prominence_tiff=pipe["peak_detection"].get("prominence", 6.2),
@@ -143,7 +123,7 @@ class LoopConfig:
             weight_position=loop.get("weight_position", 0.20),
             weight_coverage=loop.get("weight_coverage", 0.20),
             round_samples=loop.get("round_samples", [5, 10, 25, 60, 100]),
-            output_dir=Path(out["dir"]) if not Path(out["dir"]).is_absolute() else Path(out["dir"]),
+            output_dir=Path(out["dir"]),
         )
 
 
@@ -160,6 +140,7 @@ class DataPair:
     dataset_name: str
     material: str
     space_type: str  # "2theta" | "q_nm" | "q_A"
+    poni_path: Optional[Path] = None
 
 
 def scan_data_pool(config: LoopConfig) -> list[DataPair]:
@@ -167,6 +148,9 @@ def scan_data_pool(config: LoopConfig) -> list[DataPair]:
     pairs = []
 
     for ds in config.datasets:
+        space_type = ds.get("space_type")
+        if space_type not in ("2theta", "q_nm", "q_A"):
+            raise ValueError("Each dataset needs space_type set to 2theta, q_nm or q_A")
         tiff_dir = config.data_root / ds["tiff_subdir"]
         chi_subdir = ds.get("chi_subdir")
         chi_dir = config.data_root / chi_subdir if chi_subdir else None
@@ -184,7 +168,9 @@ def scan_data_pool(config: LoopConfig) -> list[DataPair]:
 
             # Look for matching .chi
             chi_path = None
-            space_type = ds.get("space_type", "2theta")
+            poni = None
+            if ds.get("poni_subdir"):
+                poni = config.data_root / ds["poni_subdir"] / f"{tiff_name}.poni"
             if chi_dir and chi_dir.exists():
                 candidate = chi_dir / f"{tiff_name}.chi"
                 if candidate.exists():
@@ -197,6 +183,7 @@ def scan_data_pool(config: LoopConfig) -> list[DataPair]:
                 dataset_name=ds["name"],
                 material=ds.get("material", "unknown"),
                 space_type=space_type,
+                poni_path=poni,
             ))
 
     return pairs
@@ -211,48 +198,28 @@ class PipelineRunner:
 
     def __init__(self, config: LoopConfig):
         self.config = config
-        self._ai = None  # Cached pyFAI integrator
 
-    def _get_integrator(self, data_shape: tuple, wavelength: float):
-        """Get or create pyFAI AzimuthalIntegrator."""
-        if self._ai is not None:
-            return self._ai
+    @staticmethod
+    def _get_integrator(poni_path, wavelength, header):
+        """Each frame needs its own explicitly matched geometry."""
+        if not poni_path or not Path(poni_path).is_file():
+            raise ValueError("Independent comparison requires the matching .poni for each image")
+        calibration = load_calibration(str(poni_path))
+        resolve_wavelength(calibration, wavelength, header)
+        return calibration["ai"]
 
-        import pyFAI
-
-        pixel = self.config.pixel_size_um * 1e-6  # μm → m
-        dist = self.config.detector_distance_mm * 1e-3  # mm → m
-        wl = wavelength * 1e-10  # Å → m
-
-        # Beam center at image center (will be tuned by loop)
-        h, w = data_shape
-        poni1 = w * pixel / 2.0
-        poni2 = h * pixel / 2.0
-
-        self._ai = pyFAI.AzimuthalIntegrator(
-            dist=dist,
-            poni1=poni1,
-            poni2=poni2,
-            rot1=0, rot2=0, rot3=0,
-            pixel1=pixel, pixel2=pixel,
-            wavelength=wl,
-        )
-        return self._ai
-
-    def run(self, tiff_path: Path, wavelength: float,
+    def run(self, tiff_path: Path, wavelength: Optional[float],
             incident_angle: Optional[float] = None,
             prominence: Optional[float] = None,
             min_snr: Optional[float] = None,
             chi_q: Optional[np.ndarray] = None,
             chi_I: Optional[np.ndarray] = None,
+            poni_path: Optional[Path] = None,
             ) -> dict[str, Any]:
         """Process one sample — either from TIFF or using .chi 1D curve directly.
 
-        When chi_q/chi_I are provided (Round 1-2), use the .chi 1D profile
-        directly — bypasses calibration issues. Peak detection runs on the
-        trusted .chi curve.
-
-        When chi_q is None (Round 3+), process raw TIFF through full pipeline.
+        A paired chi_q/chi_I input checks consistency on an existing curve.
+        An independent frame requires its own calibration for radial integration.
         """
         if incident_angle is None:
             incident_angle = self.config.incident_angle_deg
@@ -261,28 +228,18 @@ class PipelineRunner:
         if min_snr is None:
             min_snr = self.config.min_snr
 
-        # Path A: Use .chi 1D curve directly (trusted integration)
-        use_chi_data = chi_q is not None and chi_I is not None
+        if (chi_q is None) != (chi_I is None):
+            raise ValueError("Supply chi_q and chi_I together")
+        use_chi_data = chi_q is not None
         if use_chi_data:
-            q_1d = chi_q
-            I_raw = chi_I
+            q_1d, I_raw = ordered_profile(chi_q, chi_I)
         else:
-            # Path B: Full TIFF → integration pipeline
-            img_result = read_detector_image(str(tiff_path))
-            data = img_result["data"]
-            ai = self._get_integrator(data.shape, wavelength)
-            try:
-                recip = integrate_giwaxs_2d(
-                    data=data, ai=ai, incident_angle=incident_angle,
-                    npt_qip=self.config.npt_qip, npt_qoop=self.config.npt_qoop,
-                )
-                q_1d = recip["q_ip"]
-                I_raw = recip["intensity"].mean(axis=0)
-            except Exception as e:
-                logger.warning("TIFF integration failed for %s: %s — using zeros",
-                               tiff_path.name, e)
-                q_1d = np.linspace(0, 3, 500)
-                I_raw = np.zeros(500)
+            # Compare a radial reference with radial q, not a projection onto q_ip.
+            frame = read_detector_image(str(tiff_path))
+            ai = self._get_integrator(poni_path, wavelength, frame.get("header"))
+            profile = integrate_1d_profile(frame["data"], ai, npt=self.config.npt_1d)
+            q_1d, I_raw = ordered_profile(profile["q"], profile["I"])
+            wavelength = ai.wavelength * 1e10
 
         # Background subtraction (skip for .chi — already bg-subtracted by Fit2D)
         I_1d = np.asarray(I_raw, dtype=np.float64)
@@ -336,7 +293,7 @@ class PipelineRunner:
 # ═══════════════════════════════════════════════════════════════════
 
 def load_ground_truth(chi_path: Path, space_type: str,
-                       wavelength: float) -> dict[str, Any]:
+                       wavelength: Optional[float]) -> dict[str, Any]:
     """Load .chi file and detect ground truth peaks.
 
     Args:
@@ -347,26 +304,8 @@ def load_ground_truth(chi_path: Path, space_type: str,
     Returns:
         dict with two_theta, q, intensity, peaks, wavelength
     """
-    chi_data = parse_chi_file(str(chi_path))
-
-    tth = chi_data["two_theta"]  # Raw x-axis values from file
-    intensity = chi_data["intensity"]
-
-    if space_type == "2theta":
-        # Convert 2θ → q using wavelength
-        wl = wavelength
-        est_wl = estimate_wavelength_from_perovskite(tth, intensity)
-        if est_wl:
-            wl = est_wl
-        q = convert_2theta_to_q(tth, wl)
-    elif space_type == "q_nm":
-        # Q(nm⁻¹) = 2π/d(nm) = 20π/d(Å) = 10 × 2π/d(Å) = 10 × q(Å⁻¹)
-        # So q(Å⁻¹) = Q(nm⁻¹) / 10
-        q = tth / 10.0
-        wl = wavelength
-    else:
-        q = tth
-        wl = wavelength
+    tth, q, intensity = chi_profile(parse_chi_file(chi_path), space_type, wavelength)
+    wl = wavelength
 
     # Detect peaks with PERMISSIVE parameters (wider net than pipeline).
     # Ground truth should catch ALL plausible peaks; the pipeline's job is to
@@ -396,7 +335,7 @@ def load_ground_truth(chi_path: Path, space_type: str,
 def detect_peaks_qspace(q: np.ndarray, intensity: np.ndarray,
                           prominence: float = 1.5,
                           min_snr: float = 0.5) -> list[dict]:
-    """Detect peaks in q-space .chi data (already in Å⁻¹ after ×10 conversion)."""
+    """Detect peaks on an increasing q axis in inverse angstroms."""
     from scipy.signal import find_peaks
 
     noise_std = float(np.std(intensity[-len(intensity)//5:]))
@@ -410,10 +349,7 @@ def detect_peaks_qspace(q: np.ndarray, intensity: np.ndarray,
         snr = float(intensity[idx]) / noise_std
         if snr < min_snr:
             continue
-        fwhm_q = 0.0
-        if "widths" in props and i < len(props["widths"]):
-            dq = q[1] - q[0] if len(q) > 1 else 0.01
-            fwhm_q = float(props["widths"][i] * dq)
+        fwhm_q = detection_width(q, props, i)
 
         q_val = float(q[idx])
         results.append({
@@ -443,15 +379,13 @@ def score_pattern(pipeline_result: dict, gt_result: dict,
     pipe_peaks = pipeline_result.get("peaks", [])
     chi_peaks = gt_result.get("chi_peaks", [])
 
-    # Match peaks
+    if not chi_peaks:
+        raise ValueError("No reference peaks available to score")
     match = match_peaks(pipe_peaks, chi_peaks, tolerance_q)
 
-    # Position error — explicitly handle no-match case (inf)
-    dq = match.get("mean_delta_q", 0.05)
-    if dq is None or (isinstance(dq, float) and (np.isinf(dq) or np.isnan(dq))):
-        dq = 0.05  # No matches → worst position score
-    dq_clipped = min(dq, 0.05)
-    position_score = 1.0 - dq_clipped / 0.05
+    # No matched pair means a zero position score and an unknown error.
+    dq = match["mean_delta_q"] if match["n_matched"] else None
+    position_score = 1.0 - min(dq, 0.05) / 0.05 if dq is not None else 0.0
 
     # Coverage: how many expected peaks found?
     n_expected = max(len(chi_peaks), 5)  # At least 5 expected perovskite peaks
@@ -465,16 +399,9 @@ def score_pattern(pipeline_result: dict, gt_result: dict,
         w_coverage * coverage
     )
 
-    # Curve correlation (arrays are already numpy — no conversion needed)
-    try:
-        q_pipe = np.asarray(pipeline_result.get("q_1d", []))
-        I_pipe = np.asarray(pipeline_result.get("I_1d", []))
-        q_chi = np.asarray(gt_result.get("q", []))
-        I_chi = np.asarray(gt_result.get("intensity", []))
-        curve_r = compute_curve_correlation(q_pipe, I_pipe, q_chi, I_chi)
-    except Exception as e:
-        logger.debug("Curve correlation failed: %s", e)
-        curve_r = 0.0
+    curve_r = compute_curve_correlation(
+        pipeline_result["q_1d"], pipeline_result["I_1d"], gt_result["q"], gt_result["intensity"]
+    )
 
     return {
         "composite_score": float(composite),
@@ -482,14 +409,14 @@ def score_pattern(pipeline_result: dict, gt_result: dict,
         "recall": match["recall"],
         "f1": match["f1"],
         "mean_delta_q": dq,
-        "max_delta_q": match["max_delta_q"],
+        "max_delta_q": match["max_delta_q"] if match["n_matched"] else None,
         "n_matched": match["n_matched"],
         "n_pipeline_peaks": match["n_pipeline"],
         "n_chi_peaks": match["n_chi"],
         "position_score": position_score,
         "coverage": coverage,
         "curve_correlation": curve_r,
-        "wavelength_used": gt_result.get("wavelength", 0),
+        "wavelength_used": pipeline_result.get("wavelength", gt_result.get("wavelength")),
     }
 
 
@@ -536,10 +463,10 @@ class LoopController:
         print(f"LOOP v2 — Round {round_n}")
         print(f"{'='*70}")
         print(f"  Samples: {n_samples}")
-        print(f"  λ={self.current_params['wavelength']:.3f} Å  "
-              f"αi={self.current_params['incident_angle_deg']:.1f}°  "
-              f"prom={self.current_params['prominence']:.1f}  "
-              f"SNR>{self.current_params['min_snr']:.1f}")
+        mode = "detector_vs_reference" if self.independent else "same_profile"
+        print(f"  Comparison mode: {mode}")
+        if self.config.wavelength_search:
+            raise ValueError("Wavelength inference is disabled. Supply the measurement in wavelength_angstrom.")
         print(f"  Pool: {len(self.pairs_with_chi)} TIFF+.chi pairs available")
 
         # Select samples
@@ -552,6 +479,8 @@ class LoopController:
             indices = sample_indices
 
         selected = [self.pairs_with_chi[i] for i in indices]
+        if not selected:
+            raise ValueError("No paired images and .chi profiles selected")
 
         results = []
         auto_accept = []
@@ -565,7 +494,8 @@ class LoopController:
             t_start = time.time()
 
             try:
-                # Load ground truth FIRST (provides trusted 1D curve)
+                if self.independent and (not pair.poni_path or not pair.poni_path.is_file()):
+                    raise ValueError("Independent comparison needs the frame's .poni in poni_subdir")
                 gt_result = load_ground_truth(
                     pair.chi_path, pair.space_type,
                     self.current_params["wavelength"],
@@ -582,7 +512,7 @@ class LoopController:
                         incident_angle=self.current_params["incident_angle_deg"],
                         prominence=self.current_params["prominence_tiff"],
                         min_snr=self.current_params["min_snr_tiff"],
-                        # No chi_q/chi_I → forces Path B (TIFF integration)
+                        poni_path=pair.poni_path,
                     )
                 else:
                     # Consistency mode: .chi 1D curve (Path A)
@@ -618,10 +548,12 @@ class LoopController:
                     rejected.append(score)
 
                 elapsed = time.time() - t_start
+                delta = score["mean_delta_q"]
+                delta_text = f"{1000 * delta:.1f}mÅ⁻¹" if delta is not None else "unmatched"
                 print(f"→ {decision}  "
                       f"score={composite:.3f}  "
                       f"P={score['precision']:.2f} R={score['recall']:.2f}  "
-                      f"Δq={score['mean_delta_q']*1000:.1f}mÅ⁻¹  "
+                      f"Δq={delta_text}  "
                       f"n={score['n_matched']}/{score['n_chi_peaks']}  "
                       f"({elapsed:.1f}s)")
 
@@ -644,20 +576,23 @@ class LoopController:
 
         # Round summary
         n_total = len(results)
+        scored = [r for r in results if "composite_score" in r]
+        deltas = [r["mean_delta_q"] for r in scored if r["mean_delta_q"] is not None]
         summary = {
+            "comparison_mode": mode,
+            "n_scored": len(scored),
+            "n_errors": n_total - len(scored),
+            "n_with_matches": len(deltas),
             "round": round_n,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "n_samples": n_total,
             "n_auto_accept": len(auto_accept),
             "n_flagged": len(flagged),
             "n_rejected": len(rejected),
-            "auto_accept_rate": len(auto_accept) / max(n_total, 1),
-            "avg_composite": float(np.mean([r.get("composite_score", 0)
-                                            for r in results if "composite_score" in r])),
-            "avg_f1": float(np.mean([r.get("f1", 0)
-                                      for r in results if "f1" in r])),
-            "avg_delta_q": float(np.mean([r.get("mean_delta_q", 0)
-                                           for r in results if "mean_delta_q" in r])),
+            "auto_accept_rate": len(auto_accept) / len(scored) if scored else None,
+            "avg_composite": float(np.mean([r["composite_score"] for r in scored])) if scored else None,
+            "avg_f1": float(np.mean([r["f1"] for r in scored])) if scored else None,
+            "avg_delta_q": float(np.mean(deltas)) if deltas else None,
             "parameters_used": dict(self.current_params),
         }
 
@@ -666,8 +601,12 @@ class LoopController:
         round_path = self.config.output_dir / f"round_{round_n:03d}.json"
         with open(round_path, "w") as f:
             json.dump({"summary": summary, "results": results}, f,
-                      indent=2, default=float, ensure_ascii=False)
+                      indent=2, default=float, ensure_ascii=False, allow_nan=False)
 
+        if summary["n_errors"]:
+            raise RuntimeError(
+                f"Incomplete comparison ({len(scored)}/{n_total} scored). Check the round JSON before retrying."
+            )
         self.state["rounds"].append(summary)
         self.state["total_processed"] += n_total
         self.state["total_auto"] += len(auto_accept)
@@ -678,8 +617,9 @@ class LoopController:
               f"({summary['auto_accept_rate']:.1%})")
         print(f"  🔧 Flagged: {summary['n_flagged']}/{n_total}")
         print(f"  ❌ Reject:  {summary['n_rejected']}/{n_total}")
-        print(f"  📊 Avg score: {summary['avg_composite']:.3f}  "
-              f"F1={summary['avg_f1']:.3f}  Δq={summary['avg_delta_q']*1000:.1f}mÅ⁻¹")
+        delta = summary["avg_delta_q"]
+        delta_text = f"{1000 * delta:.1f}mÅ⁻¹" if delta is not None else "unmatched"
+        print(f"  Avg score {summary['avg_composite']:.3f}  F1={summary['avg_f1']:.3f}  Δq={delta_text}")
         print(f"  💾 {round_path}")
 
         return summary
@@ -695,6 +635,9 @@ class LoopController:
         n = self.config.convergence_rounds
         if len(rounds) < n + 1:
             return False
+        mode = "detector_vs_reference" if self.independent else "same_profile"
+        if any(r.get("comparison_mode") != mode for r in rounds[-(n+1):]):
+            return False
         recent = [r["auto_accept_rate"] for r in rounds[-(n+1):]]
         deltas = [abs(recent[i+1] - recent[i]) for i in range(len(recent)-1)]
         stable = all(d < self.config.convergence_delta for d in deltas)
@@ -704,7 +647,9 @@ class LoopController:
     def run(self, max_rounds: int = 5, n_samples: Optional[list[int]] = None) -> dict:
         """Run the full loop to convergence."""
         if n_samples is None:
-            n_samples = self.config.round_samples = [5, 10, 25, 60, 100][:max_rounds]
+            n_samples = self.config.round_samples
+        if not n_samples or max_rounds < 1:
+            raise ValueError("Provide at least one round and a nonempty sample schedule")
 
         all_summaries = []
 
@@ -765,7 +710,7 @@ class LoopController:
 # CLI
 # ═══════════════════════════════════════════════════════════════════
 
-def main():
+def main(argv=None):
     import argparse
 
     parser = argparse.ArgumentParser(description="Loop Learning v2")
@@ -779,16 +724,23 @@ def main():
                         help="Run full loop to convergence")
     parser.add_argument("--max-rounds", type=int, default=5)
     parser.add_argument("--independent", action="store_true",
-                        help="Independent validation: pipeline from TIFF, GT from .chi")
-    args = parser.parse_args()
-
-    config = LoopConfig.from_yaml(Path(args.config))
-    controller = LoopController(config, independent=args.independent)
+                        help="Compare radial image integration using matched .poni files against .chi profiles")
+    args = parser.parse_args(argv)
+    if min(args.round, args.n_samples, args.max_rounds) < 1:
+        parser.error("Round and sample counts must be positive")
+    try:
+        config = LoopConfig.from_yaml(Path(args.config))
+        controller = LoopController(config, independent=args.independent)
+    except (OSError, KeyError, ValueError, yaml.YAMLError) as exc:
+        parser.error(str(exc))
 
     if args.dry_run:
         print(f"Data root: {config.data_root}")
         print(f"Total TIFF files: {len(controller.pairs)}")
         print(f"TIFF+.chi pairs:  {len(controller.pairs_with_chi)}")
+        if args.independent:
+            ready = sum(p.poni_path is not None and p.poni_path.is_file() for p in controller.pairs_with_chi)
+            print(f"Matching .poni paths present (contents unchecked) {ready}/{len(controller.pairs_with_chi)}")
         print(f"\nBy dataset:")
         by_ds = defaultdict(list)
         for p in controller.pairs_with_chi:
@@ -807,10 +759,13 @@ def main():
             print(f"  {ds_name}: {len(pairs)} files")
         return
 
-    if args.full:
-        controller.run(max_rounds=args.max_rounds)
-    else:
-        controller.run_round(args.round, args.n_samples)
+    try:
+        if args.full:
+            controller.run(max_rounds=args.max_rounds)
+        else:
+            controller.run_round(args.round, args.n_samples)
+    except (ValueError, RuntimeError) as exc:
+        parser.exit(1, f"{exc}\n")
 
 
 if __name__ == "__main__":

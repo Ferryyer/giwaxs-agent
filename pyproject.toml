@@ -29,6 +29,11 @@ dependencies = [
     "tqdm>=4.66",
 ]
 
+[project.urls]
+Repository = "https://github.com/Ferryyer/giwaxs-agent"
+Issues = "https://github.com/Ferryyer/giwaxs-agent/issues"
+Releases = "https://github.com/Ferryyer/giwaxs-agent/releases"
+
 [project.optional-dependencies]
 ml = [
     "gixi>=0.0.1",

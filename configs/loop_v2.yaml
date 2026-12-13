@@ -7,6 +7,7 @@ data:
     - name: "train-set"
       tiff_subdir: "train/images"
       chi_subdir: "train/integrated"
+      poni_subdir: "train/calibration"  # <full image filename>.poni for --independent
       material: "unknown"
       space_type: "2theta"  # 2theta | q_nm | q_A
       description: "Training split; user-provided data"
@@ -14,16 +15,15 @@ data:
     - name: "validation-set"
       tiff_subdir: "validation/images"
       chi_subdir: "validation/integrated"
+      poni_subdir: "validation/calibration"
       material: "unknown"
       space_type: "q_A"
       description: "Independent validation split; user-provided data"
 
 beamline:
-  wavelength_angstrom: null
+  wavelength_angstrom: null  # supply for all 2theta references
   wavelength_search: false
-  pixel_size_um: null
-  detector_distance_mm: null
-  incident_angle_deg: 0.15
+  # Independent radial integration reads geometry from the matched calibration.
 
 pipeline:
   integration:

@@ -1,168 +1,106 @@
 #!/usr/bin/env python3
-"""
-Estimate detector geometry by matching TIFF integration against .chi ground truth.
+"""Compare diagnostic detector geometries with a trusted radial .chi profile."""
 
-Grid-searches over distance and pixel size to maximize curve correlation
-between pyFAI-integrated I(q) and .chi ground truth I(q).
-"""
-
-import sys
+import argparse
+from itertools import product
 from pathlib import Path
+import sys
 
 import numpy as np
+from pyFAI.integrator.azimuthal import AzimuthalIntegrator
 
-PROJECT = Path(__file__).parent.parent
+PROJECT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT / "src"))
 
-from giwaxs_agent.tools.io_tools import read_detector_image
-from giwaxs_agent.tools.chi_parser import (
-    parse_chi_file,
-    convert_2theta_to_q,
-    compute_curve_correlation,
-    estimate_wavelength_from_perovskite,
-)
+from giwaxs_agent.tools.chi_parser import chi_profile, compute_curve_correlation, parse_chi_file
+from giwaxs_agent.tools.io_tools import check_header_wavelength, read_detector_image, save_calibration
 
 
-def estimate_geometry(tiff_path: str, chi_path: str, wavelength: float):
-    """Estimate detector geometry by matching TIFF integration to .chi."""
-    print(f"TIFF: {Path(tiff_path).name}")
-    print(f".chi: {Path(chi_path).name}")
+def _candidate_grid(shape, pixel_size_um=None):
+    """Explore square pixels, PONI positions in pixels and a small axis-1 rotation."""
+    height, width = shape
+    distances_mm = (150, 180, 200, 220, 250, 280, 300, 350)
+    pixels_um = (55, 59, 75, 100, 130, 172) if pixel_size_um is None else (pixel_size_um,)
+    for distance, pixel, fraction, rotation in product(distances_mm, pixels_um, (0.5, 0.48, 0.52), (0, 0.003)):
+        yield distance, pixel, width * fraction, height * fraction, rotation
 
-    # Read TIFF
-    img = read_detector_image(tiff_path)
-    data = img["data"]
-    h, w = data.shape
-    print(f"Image shape: {h}x{w}")
 
-    # Read .chi ground truth
-    chi = parse_chi_file(chi_path)
-    tth_chi = chi["two_theta"]
-    I_chi = chi["intensity"]
+def estimate_geometry(tiff_path, chi_path, wavelength, *, chi_space=None, pixel_size_um=None):
+    """Rank trial geometries. A high correlation does not verify the detector calibration."""
+    if chi_space not in ("2theta", "q_nm", "q_A"):
+        raise ValueError("Declare --chi-space as 2theta, q_nm or q_A")
+    if not np.isfinite(wavelength) or wavelength <= 0:
+        raise ValueError("Expected a finite positive wavelength in angstroms")
+    if pixel_size_um is not None and (not np.isfinite(pixel_size_um) or pixel_size_um <= 0):
+        raise ValueError("Expected a finite positive square pixel size in micrometres")
+    _, reference_q, reference_I = chi_profile(parse_chi_file(chi_path), chi_space, wavelength)
+    if np.ptp(reference_I) == 0:
+        raise ValueError("Constant intensity has no Pearson correlation")
 
-    wl = wavelength
-    print(f"Using user-provided λ: {wl:.4f} Å ({12.398/wl:.1f} keV)")
-
-    # Convert .chi to q-space
-    q_chi = convert_2theta_to_q(tth_chi, wl)
-    print(f"q_chi range: [{q_chi.min():.4f}, {q_chi.max():.4f}] Å⁻¹")
-
-    # Grid search over geometry
-    best_score = -1
-    best_params = None
+    frame = read_detector_image(str(tiff_path))
+    data = frame["data"]
+    if data.ndim != 2 or data.size == 0:
+        raise ValueError("Expected one nonempty 2D detector frame")
+    check_header_wavelength(frame.get("header"), wavelength)
     results = []
+    skipped = 0
+    best_ai = None
+    best = None
+    for distance, pixel, cx, cy, rot1 in _candidate_grid(data.shape, pixel_size_um):
+        pitch = pixel * 1e-6
+        ai = AzimuthalIntegrator(
+            dist=distance * 1e-3, poni1=cy * pitch, poni2=cx * pitch, rot1=rot1,
+            pixel1=pitch, pixel2=pitch, wavelength=wavelength * 1e-10,
+        )
+        q, intensity = ai.integrate1d(data, 500, unit="q_A^-1")
+        try:
+            score = compute_curve_correlation(q, intensity, reference_q, reference_I)
+        except ValueError:
+            skipped += 1
+            continue
+        item = {
+            "dist_mm": distance, "px_um": pixel, "cx": cx, "cy": cy,
+            "rot1": rot1, "rot2": 0, "rot3": 0, "wavelength_A": wavelength,
+            "shape": data.shape, "score": score,
+            "overlap": (max(float(q.min()), reference_q[0]), min(float(q.max()), reference_q[-1])),
+        }
+        results.append(item)
+        if best is None or score > best["score"]:
+            best, best_ai = item, ai
 
-    # Search ranges — wider grid for better chance of matching
-    # Detector size = 3072 * pixel. Typical pixel: 59µm (EIGER-like) to 172µm (Pilatus)
-    # At dist=200mm, perovskite (100) ring (2θ≈11.3°) is at r=200*tan(11.3°)=40mm from center
-    distances_mm = [150, 180, 200, 220, 250, 280, 300, 350]
-    pixel_sizes_um = [55, 59, 75, 100, 130, 172]
-    # Beam center: near image center, scan a few positions
-    centers = [(w//2, h//2), (int(w*0.48), int(h*0.48)), (int(w*0.52), int(h*0.52))]
-    # Also try slight rotations (typical GIWAXS has small rot1 for incident angle)
-    rotations = [(0, 0, 0), (0.003, 0, 0)]  # rot1 ~ incident_angle in rad
+    if best is None or best["score"] <= 0:
+        raise ValueError(f"No usable positive correlation ({len(results)} scored, {skipped} unscorable)")
+    print(f"Diagnostic candidates only. Scored {len(results)}, unscorable {skipped}.")
+    if pixel_size_um is None:
+        print("Pixel pitch and distance can have the same ratio. Verify the absolute scale independently.")
+    print("Distance (mm)  Pixel (um)  PONI x,y (px)  rot1 (rad)  Pearson r  q overlap (A^-1)")
+    for row in sorted(results, key=lambda r: -r["score"])[:10]:
+        lo, hi = row["overlap"]
+        print(f"{row['dist_mm']:>13g}  {row['px_um']:>10g}  {row['cx']:6.1f},{row['cy']:6.1f}  "
+              f"{row['rot1']:10.3f}  {row['score']:9.5f}  {lo:.4f}–{hi:.4f}")
+    return best, best_ai
 
-    import pyFAI
-    ai_class = None
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("tiff", help="Detector image")
+    parser.add_argument("chi", help="Trusted radial profile from the same experiment")
+    parser.add_argument("--chi-space", choices=["2theta", "q_nm", "q_A"], required=True)
+    parser.add_argument("--wavelength", type=float, required=True, help="Measured wavelength in angstroms")
+    parser.add_argument("--pixel-size-um", type=float, help="Known square pixel pitch in micrometres")
+    parser.add_argument("--output", type=Path, help="Optionally save a diagnostic candidate to a new .poni path")
+    args = parser.parse_args(argv)
     try:
-        from pyFAI.integrator.azimuthal import AzimuthalIntegrator
-        ai_class = AzimuthalIntegrator
-    except ImportError:
-        from pyFAI.azimuthalIntegrator import AzimuthalIntegrator
-        ai_class = AzimuthalIntegrator
-
-    for dist_mm in distances_mm:
-        for px_um in pixel_sizes_um:
-            for cx, cy in centers:
-                for r1, r2, r3 in rotations:
-                        try:
-                            ai = ai_class(
-                                dist=dist_mm * 1e-3,
-                                poni1=cx * px_um * 1e-6,
-                                poni2=cy * px_um * 1e-6,
-                                rot1=r1, rot2=r2, rot3=r3,
-                                pixel1=px_um * 1e-6,
-                                pixel2=px_um * 1e-6,
-                                wavelength=wl * 1e-10,
-                            )
-                            q_tiff, I_tiff = ai.integrate1d(data, 500, unit="q_A^-1")
-
-                            score = compute_curve_correlation(q_tiff, I_tiff, q_chi, I_chi)
-
-                            results.append({
-                                "dist_mm": dist_mm, "px_um": px_um,
-                                "cx": cx, "cy": cy,
-                                "r1": r1, "score": score,
-                                "q_range": (float(q_tiff.min()), float(q_tiff.max())),
-                            })
-
-                            if score > best_score:
-                                best_score = score
-                                best_params = {
-                                    "dist_mm": dist_mm, "px_um": px_um,
-                                    "cx": cx, "cy": cy,
-                                    "rot1": r1, "rot2": r2, "rot3": r3,
-                                    "wavelength_A": wl,
-                                    "shape": (h, w),
-                                }
-                        except Exception:
-                            continue
-
-    # Sort and show top results
-    results.sort(key=lambda r: -r["score"])
-
-    print(f"\n{'='*60}")
-    print(f"Top 10 geometry estimates (by curve correlation):")
-    print(f"{'Rank':<5} {'Dist':<8} {'Pixel':<8} {'Center':<15} {'Score':<8} {'q_range'}")
-    for i, r in enumerate(results[:10]):
-        center_str = f"({r['cx']:.0f},{r['cy']:.0f})"
-        print(f"{i+1:<5} {r['dist_mm']:<6.0f}mm {r['px_um']:<6.0f}µm {center_str:<15} {r['score']:.4f}   [{r['q_range'][0]:.2f}, {r['q_range'][1]:.2f}]")
-
-    print(f"\n{'='*60}")
-    print(f"BEST GEOMETRY (score={best_score:.4f}):")
-    for k, v in best_params.items():
-        print(f"  {k}: {v}")
-
-    # Verify: the perovskite (100) peak at q≈1.0 should be prominent
-    ai = ai_class(
-        dist=best_params["dist_mm"] * 1e-3,
-        poni1=best_params["cx"] * best_params["px_um"] * 1e-6,
-        poni2=best_params["cy"] * best_params["px_um"] * 1e-6,
-        rot1=best_params.get("rot1", 0), rot2=best_params.get("rot2", 0), rot3=best_params.get("rot3", 0),
-        pixel1=best_params["px_um"] * 1e-6,
-        pixel2=best_params["px_um"] * 1e-6,
-        wavelength=best_params["wavelength_A"] * 1e-10,
-    )
-    q, I = ai.integrate1d(data, 1000, unit="q_A^-1")
-
-    from scipy.signal import find_peaks
-    noise_std = float(np.std(I[-len(I)//5:])) or 1.0
-    peaks, props = find_peaks(I, prominence=3*noise_std, width=3)
-    print(f"\nDetected peaks in TIFF integration:")
-    for i in sorted(peaks, key=lambda i: -I[i])[:8]:
-        print(f"  q={q[i]:.4f} Å⁻¹  d={2*np.pi/q[i]:.2f} Å  I={I[i]:.0f}")
-
-    return best_params, ai
+        _, ai = estimate_geometry(args.tiff, args.chi, args.wavelength, chi_space=args.chi_space,
+                                  pixel_size_um=args.pixel_size_um)
+        if args.output is not None:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            save_calibration(ai, str(args.output), diagnostic=True)
+            print("Saved a diagnostic candidate. Verify with the matching standard before analysis.")
+    except (ValueError, OSError, RuntimeError) as exc:
+        parser.error(str(exc))
+    return 0
 
 
 if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser(
-        description="Estimate candidate detector geometry from an image and trusted .chi curve."
-    )
-    parser.add_argument("tiff", help="Detector image path")
-    parser.add_argument("chi", help="Trusted integrated .chi path")
-    parser.add_argument("--wavelength", type=float, required=True, help="X-ray wavelength in Å")
-    parser.add_argument(
-        "--output",
-        type=Path,
-        default=PROJECT / "data" / "calibration" / "estimated.poni",
-        help="Output .poni path",
-    )
-    args = parser.parse_args()
-
-    best, ai = estimate_geometry(args.tiff, args.chi, args.wavelength)
-
-    # Save .poni
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    ai.save(str(args.output))
-    print(f"\nSaved: {args.output}")
+    raise SystemExit(main())

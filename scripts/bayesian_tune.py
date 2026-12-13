@@ -30,9 +30,8 @@ sys.path.insert(0, str(PROJECT / "src"))
 
 from giwaxs_agent.tools.chi_parser import (
     parse_chi_file,
-    convert_2theta_to_q,
+    chi_profile,
     detect_peaks_in_chi,
-    estimate_wavelength_from_perovskite,
 )
 from giwaxs_agent.tools.io_tools import detect_peaks_1d, subtract_background_snip
 from giwaxs_agent.tools.peak_filters import (
@@ -222,21 +221,10 @@ class ObjectiveFunction:
         self, chi: dict, space_type: str, wavelength: Optional[float]
     ) -> Optional[dict]:
         """Convert .chi data to standardized q, I curve with GT peaks."""
-        tth = chi["two_theta"]
-        intensity = chi["intensity"]
-
+        axis, q, intensity = chi_profile(chi, space_type, wavelength)
         if space_type == "2theta":
-            if wavelength is None:
-                raise ValueError("2theta data requires an explicit wavelength")
-            wl = wavelength
-            q = convert_2theta_to_q(tth, wl)
-            gt_peaks = detect_peaks_in_chi(tth, intensity, wl,
-                                            prominence=3.0, min_snr=1.5)
-        elif space_type == "q_nm":  # Q(nm⁻¹) = 10 × q(Å⁻¹)
-            q = tth / 10.0
-            gt_peaks = _detect_gt_peaks_qspace(q, intensity)
-        else:  # q_A
-            q = tth
+            gt_peaks = detect_peaks_in_chi(axis, intensity, wavelength, prominence=3.0, min_snr=1.5)
+        else:
             gt_peaks = _detect_gt_peaks_qspace(q, intensity)
 
         try:
