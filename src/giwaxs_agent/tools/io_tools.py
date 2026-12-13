@@ -7,8 +7,10 @@ Agent nodes call these tools; VLM can also invoke them via MCP.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Optional
 
@@ -40,37 +42,104 @@ def read_detector_image(path: str) -> dict[str, Any]:
     }
 
 
-def load_calibration(poni_path: str) -> dict[str, Any]:
+def _poni_digest(path: str) -> str:
+    with open(path, "rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def _positive_wavelength(value: Any) -> float:
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError("Wavelength must be finite and positive in angstroms")
+    try:
+        angstrom = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("Wavelength must be finite and positive in angstroms") from None
+    if not np.isfinite(angstrom) or angstrom * 1e-10 <= 0:
+        raise ValueError("Wavelength must be finite and positive in angstroms")
+    return angstrom
+
+
+def _header_wavelength(value: Any) -> float:
+    """Bare wavelength fields use the existing angstrom convention. Never guess by magnitude."""
+    match = re.fullmatch(
+        r"([+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s*(a|å|angstrom|nm|m)?",
+        str(value).strip().casefold(),
+    )
+    if not match:
+        raise ValueError("Unrecognized detector header wavelength, verify its units")
+    number, unit = match.groups()
+    return _positive_wavelength(float(number) * {"nm": 10.0, "m": 1e10}.get(unit, 1.0))
+
+
+def resolve_wavelength(
+    calibration: dict[str, Any], supplied: float | None, header: dict[str, Any] | None = None,
+) -> tuple[float, str]:
+    """Check independent inputs, updating only the in-memory integrator if needed."""
+    provided = _positive_wavelength(supplied) if supplied is not None else None
+    stored = calibration["wavelength"]
+    if stored is None:
+        if provided is None:
+            raise ValueError("Missing wavelength in .poni. Provide the experiment wavelength in angstroms.")
+        wavelength, source = provided, "provided"
+    else:
+        wavelength, source = _positive_wavelength(stored), "poni"
+        if provided is not None and not np.isclose(wavelength, provided, rtol=1e-5, atol=0):
+            raise ValueError("Supplied wavelength disagrees with the .poni calibration")
+
+    for key, value in (header or {}).items():
+        if str(key).casefold() not in ("wavelength", "monochromator_wavelength"):
+            continue
+        if not np.isclose(_header_wavelength(value), wavelength, rtol=1e-5, atol=0):
+            raise ValueError("Detector header wavelength disagrees with the experiment wavelength. Check units.")
+    if source == "provided":
+        calibration["ai"].wavelength = wavelength * 1e-10
+    return wavelength, source
+
+
+def load_calibration(poni_path: str, *, expected_sha256: str | None = None) -> dict[str, Any]:
     """Load a .poni geometry file via pyFAI.
 
     Args:
         poni_path: Path to .poni file
+        expected_sha256: Optional content digest from the previous stage.
 
     Returns:
         The integrator and its geometry stay in SI units. Public wavelength is
         in angstroms and pixel_size (the first detector axis) in millimetres.
     """
     import pyFAI
-    import pyFAI.detectors
-    ai = pyFAI.load(poni_path)
+    from pyFAI.io.ponifile import PoniFile
+    digest = _poni_digest(poni_path)
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise ValueError("Calibration file changed after review. Verify the geometry and start a new run.")
+    # pyFAI.load can fill absent geometry with constructor defaults (including
+    # a one-metre distance). Check the parsed fields before building the integrator.
+    poni = PoniFile(str(poni_path))
+    if _poni_digest(poni_path) != digest:
+        raise ValueError("Calibration file changed while loading. Verify the geometry and start a new run.")
+    if poni.dist is None or not np.isfinite(poni.dist) or poni.dist <= 0:
+        raise ValueError("Calibration requires a finite positive detector distance in metres")
+    geometry = {"dist": float(poni.dist)}
+    for field in ("poni1", "poni2", "rot1", "rot2", "rot3"):
+        value = getattr(poni, field)
+        if value is None or not np.isfinite(value):
+            raise ValueError(f"Calibration requires a finite {field} value")
+        geometry[field] = float(value)
+    for axis in ("pixel1", "pixel2"):
+        size = getattr(poni.detector, axis, None)
+        if size is None or not np.isfinite(size) or size <= 0:
+            raise ValueError(f"Calibration requires a finite positive detector {axis} size")
+
+    ai = pyFAI.load(poni)
     wavelength_m = ai.wavelength
-    pixel_m = ai.pixel1
-
-    detector_name = ai.detector.name if hasattr(ai.detector, 'name') else "unknown"
-
+    detector_name = getattr(ai.detector, "name", "unknown")
     return {
         "ai": ai,
-        "geometry_params": {
-            "dist": getattr(ai, "dist", 0.0),
-            "poni1": getattr(ai, "poni1", 0.0),
-            "poni2": getattr(ai, "poni2", 0.0),
-            "rot1": getattr(ai, "rot1", 0.0),
-            "rot2": getattr(ai, "rot2", 0.0),
-            "rot3": getattr(ai, "rot3", 0.0),
-        },
+        "poni_sha256": digest,
+        "geometry_params": geometry,
         "wavelength": wavelength_m * 1e10 if wavelength_m is not None else None,
         "detector": detector_name,
-        "pixel_size": pixel_m * 1e3 if pixel_m is not None else None,
+        "pixel_size": float(ai.pixel1) * 1e3,
         "poni_path": str(poni_path),
     }
 

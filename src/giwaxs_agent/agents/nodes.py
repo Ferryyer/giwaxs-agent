@@ -26,7 +26,6 @@ from giwaxs_agent.state.schema import (
 )
 from giwaxs_agent.tools.io_tools import (
     apply_corrections,
-    check_beam_damage,
     compute_d_spacings,
     compute_hermans_factor,
     detect_peaks_1d,
@@ -39,6 +38,7 @@ from giwaxs_agent.tools.io_tools import (
     match_phases_database,
     phase_review_required,
     read_detector_image,
+    resolve_wavelength,
     save_calibration,
     subtract_background_snip,
 )
@@ -56,7 +56,7 @@ _DEFAULT_PHASE_DB = Path(__file__).resolve().parent.parent / "data" / "perovskit
 def agent_ingestion(state: GIWAXSState) -> dict[str, Any]:
     """Read detector image via fabio, validate format, extract metadata.
 
-    Sets: image_data, image_header, wavelength (if in header), error (if corrupt)
+    Sets: image_data, image_header, error (if corrupt)
     """
     path = state.get("raw_image_path", "")
     if not path or not Path(path).exists():
@@ -76,22 +76,11 @@ def agent_ingestion(state: GIWAXSState) -> dict[str, Any]:
         if np.all(data == 0) or np.all(np.isnan(data)):
             return {"error": "Image contains only zeros or NaN", "pipeline_status": "failed"}
 
-        # Extract wavelength from header if available
-        wavelength = None
-        for key in ("Wavelength", "wavelength", "WaveLength", "MONOCHROMATOR_WAVELENGTH"):
-            if key in header:
-                wavelength = float(header[key])
-                break
-
-        logger.info(
-            "Ingested %s: format=%s shape=%s wavelength=%s",
-            Path(path).name, fmt, shape, wavelength,
-        )
-
+        # Header wavelengths are cross-checks, not replacements for explicit inputs.
+        logger.info("Ingested %s: format=%s shape=%s", Path(path).name, fmt, shape)
         return {
             "image_data": data,
             "image_header": header,
-            "wavelength": wavelength or state.get("wavelength"),
             "retry_count": 0,
             "error": None,
         }
@@ -108,47 +97,51 @@ def agent_ingestion(state: GIWAXSState) -> dict[str, Any]:
 # AGENT 2: Calibration
 # ===========================================================================
 
-def agent_calibration(state: GIWAXSState) -> dict[str, Any]:
-    """Load or perform geometry calibration.
+_MAX_RESIDUAL_DEG = 0.02
 
-    If poni_path is in state, loads it.
-    Otherwise, runs automated calibration from standard sample.
 
-    Sets: calibration (CalibrationResult)
-    """
-    poni_path = state.get("calibration", {}).get("poni_path", "") if state.get("calibration") else ""
-
+def _calibration_residual(calibration: dict[str, Any] | None) -> float | None:
+    """Unknown is a distinct state from a measured zero."""
+    value = (calibration or {}).get("residual_2theta")
+    if value is None:
+        return None
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError("Calibration residual must be finite and nonnegative in degrees")
     try:
-        if poni_path and Path(poni_path).exists():
-            # Load existing calibration
-            cal = load_calibration(poni_path)
-            result: CalibrationResult = {
-                "poni_path": poni_path,
-                "residual_2theta": 0.0,  # pre-calibrated, residual unknown
-                "geometry_params": cal["geometry_params"],
-                "detector_name": cal.get("detector", "unknown"),
-                "pixel_size": cal.get("pixel_size", 0.0),
-            }
-            return {"calibration": result, "wavelength": cal["wavelength"]}
+        residual = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("Calibration residual must be finite and nonnegative in degrees") from None
+    if not np.isfinite(residual) or residual < 0:
+        raise ValueError("Calibration residual must be finite and nonnegative in degrees")
+    if residual > _MAX_RESIDUAL_DEG:
+        raise ValueError(f"Calibration residual {residual:g} deg exceeds {_MAX_RESIDUAL_DEG:g} threshold")
+    return residual
 
-        else:
-            # No calibration file — flag for human review with standard sample
-            # In production, this would trigger pyFAI.calibration workflow:
-            #   preprocess → PeakPicker → ring assignment → SLSQP refinement
-            calibrant = state.get("calibrant", "LaB6")
-            return {
-                "error": (
-                    f"No .poni file found. Run pyFAI-calib2 with {calibrant} standard "
-                    f"or provide a .poni path in state['calibration']['poni_path']."
-                ),
-                "pipeline_status": "paused",
-                "human_pending": True,
-            }
 
-    except Exception as e:
-        logger.error("Calibration failed: %s", e)
-        retry = state.get("retry_count", 0) + 1
-        return {"error": str(e), "retry_count": retry}
+def agent_calibration(state: GIWAXSState) -> dict[str, Any]:
+    """Load experiment geometry without inventing a calibration residual."""
+    supplied = state.get("calibration") or {}
+    path = supplied.get("poni_path")
+    if not path or not Path(path).is_file():
+        return {"error": "An experiment-matched .poni file is required before integration.",
+                "pipeline_status": "paused", "human_pending": True}
+    try:
+        residual = _calibration_residual(supplied)
+        cal = load_calibration(path, expected_sha256=supplied.get("poni_sha256"))
+        wavelength, source = resolve_wavelength(cal, state.get("wavelength"), state.get("image_header"))
+        result: CalibrationResult = {
+            "poni_path": path,
+            "poni_sha256": cal["poni_sha256"],
+            "residual_2theta": residual,
+            "wavelength_source": source,
+            "geometry_params": cal["geometry_params"],
+            "detector_name": cal.get("detector", "unknown"),
+            "pixel_size": cal["pixel_size"],
+        }
+        return {"calibration": result, "wavelength": wavelength, "error": None}
+    except Exception as exc:
+        logger.error("Calibration failed: %s", exc)
+        return {"error": str(exc), "pipeline_status": "paused", "human_pending": True}
 
 
 # ===========================================================================
@@ -165,7 +158,7 @@ def agent_integration(state: GIWAXSState) -> dict[str, Any]:
     """
     data = state.get("image_data")
     cal = state.get("calibration")
-    incident_angle = state.get("incident_angle", 0.15)
+    incident_angle = state.get("incident_angle")
 
     if data is None:
         return {"error": "No image data for integration", "pipeline_status": "failed"}
@@ -174,8 +167,20 @@ def agent_integration(state: GIWAXSState) -> dict[str, Any]:
         return {"error": "No calibration for integration", "pipeline_status": "failed"}
 
     try:
-        # Load AI from .poni
-        cal_result = load_calibration(cal["poni_path"])
+        if isinstance(incident_angle, (bool, np.bool_)):
+            raise ValueError
+        incident_angle = float(incident_angle)
+        if not np.isfinite(incident_angle):
+            raise ValueError
+    except (ValueError, TypeError, OverflowError):
+        return {"error": "Supply the experiment incident angle in degrees for 2D integration.",
+                "pipeline_status": "paused", "human_pending": True}
+
+    try:
+        # A review may separate loading the geometry from this integration.
+        _calibration_residual(cal)
+        cal_result = load_calibration(cal["poni_path"], expected_sha256=cal.get("poni_sha256"))
+        resolve_wavelength(cal_result, state.get("wavelength"), state.get("image_header"))
         ai = cal_result["ai"]
 
         # Apply corrections
@@ -462,25 +467,27 @@ def agent_report(state: GIWAXSState) -> dict[str, Any]:
         # Check for missing wedge (GI geometry inherent)
         artifacts.append("missing_wedge")
 
-        cal_quality = 1.0
-        if cal and cal.get("residual_2theta", 0) > 0:
-            cal_quality = max(0.0, 1.0 - cal["residual_2theta"] / 0.02)
-
+        residual = _calibration_residual(cal)
+        cal_quality = None if residual is None else max(0.0, 1.0 - residual / _MAX_RESIDUAL_DEG)
         phase_ambiguity = phase_review_required(phases)
 
-        # Overall confidence
-        peak_conf = np.mean([p["confidence"] for p in peaks]) if peaks else 0.0
-        phase_conf = phases[0]["confidence"] if phases else 0.0
-        overall = 0.3 * cal_quality + 0.3 * peak_conf + 0.2 * phase_conf + 0.2 * min(snr / 20, 1.0)
+        # The composite is undefined when one of its required terms is missing.
+        overall = None
+        if cal_quality is not None:
+            peak_conf = np.mean([p["confidence"] for p in peaks]) if peaks else 0.0
+            phase_conf = phases[0]["confidence"] if phases else 0.0
+            score = 0.3 * cal_quality + 0.3 * peak_conf + 0.2 * phase_conf + 0.2 * min(snr / 20, 1.0)
+            overall = round(float(score), 3) if np.isfinite(score) else None
 
         quality: QualityMetrics = {
-            "overall_confidence": round(float(overall), 3),
-            "calibration_quality": round(cal_quality, 3),
+            "overall_confidence": overall,
+            "calibration_quality": round(cal_quality, 3) if cal_quality is not None else None,
             "snr_estimate": round(snr, 1),
             "peak_count": len(peaks),
             "potential_artifacts": artifacts,
             "phase_ambiguity_flag": phase_ambiguity,
-            "beam_damage_detected": False,
+            # A single frame provides no time series for the beam damage check.
+            "beam_damage_detected": None,
         }
 
         # ---- Crystallite sizes via Scherrer ----
@@ -497,8 +504,9 @@ def agent_report(state: GIWAXSState) -> dict[str, Any]:
         summary_parts = []
         if phases:
             top = phases[0]
+            group = f" ({top['space_group']})" if top.get("space_group") else ""
             summary_parts.append(
-                f"Leading phase candidate {top['name']} ({top['space_group']}), "
+                f"Leading phase candidate {top['name']}{group}, "
                 f"reference coverage {top['matching_score']:.2%} "
                 f"({top['matched_count']}/{top['total_ref_peaks']} distinct spacings)"
             )
@@ -512,7 +520,12 @@ def agent_report(state: GIWAXSState) -> dict[str, Any]:
                 f"Orientation: {edge_on} edge-on, {face_on} face-on, "
                 f"{len(classes) - edge_on - face_on} other"
             )
-        summary_parts.append(f"Quality: {quality['overall_confidence']:.2%} confidence")
+        if residual is None:
+            summary_parts.append("Calibration residual unavailable. Overall score withheld pending review")
+        elif overall is None:
+            summary_parts.append("Overall score unavailable")
+        else:
+            summary_parts.append(f"2θ residual {residual:g}° and heuristic quality score {overall:.2%}")
 
         from giwaxs_agent.state.schema import AnalysisReport
         report: AnalysisReport = {
@@ -525,12 +538,13 @@ def agent_report(state: GIWAXSState) -> dict[str, Any]:
             "raw_json": "{}",
         }
 
-        logger.info("Report generated: overall_confidence=%.3f", overall)
+        logger.info("Report generated: overall_confidence=%s", overall)
 
         return {
             "report": report,
             "quality": quality,
-            "pipeline_status": "completed",
+            "pipeline_status": "paused" if overall is None else "completed",
+            "human_pending": bool(state.get("human_pending")) or overall is None,
             "error": None,
         }
 
@@ -574,21 +588,15 @@ def agent_supervisor(state: GIWAXSState) -> dict[str, Any]:
     if human_pending:
         return {"pipeline_status": "paused"}
 
-    # Quality gate: calibration residual
-    cal = state.get("calibration")
-    if cal and cal.get("residual_2theta", 0) > 0.02:
-        return {
-            "pipeline_status": "paused",
-            "human_pending": True,
-            "error": f"Calibration residual {cal['residual_2theta']:.3f} deg exceeds 0.02 threshold",
-        }
+    try:
+        residual = _calibration_residual(state.get("calibration"))
+    except ValueError as exc:
+        return {"pipeline_status": "paused", "human_pending": True, "error": str(exc)}
 
-    # Quality gate: overall confidence
-    if quality and quality.get("overall_confidence", 0) < 0.6:
-        return {
-            "pipeline_status": "paused",
-            "human_pending": True,
-        }
+    if quality is not None:
+        score = quality.get("overall_confidence")
+        if residual is None or score is None or not np.isfinite(score) or score < 0.6:
+            return {"pipeline_status": "paused", "human_pending": True}
 
     return {"pipeline_status": "completed" if state.get("report") else "running"}
 

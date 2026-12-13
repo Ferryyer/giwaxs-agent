@@ -159,6 +159,18 @@ before calibration, integration and phase analysis, use the
 Its checkpoints live in memory for the lifetime of the graph. The legacy
 `checkpoint_path` argument does not save files.
 
+### 几何输入和未评估项 / Calibration evidence
+
+**升级已有代码。** 二维分析现在需要显式传入本次测量的 `incident_angle`（度）。旧入口在未传入时曾使用 0.15°。旧图工作流还会覆盖与校准文件冲突的波长，把没有测量记录的校准残差计为零。若曾依赖上述行为，请核对图像、角度、波长和标样记录，用匹配的校准重新积分。旧报告中的 100% 校准评分不能单独证明几何正确。
+
+- 几何文件须提供有限的距离、PONI 坐标和三个旋转角。距离和探测器两轴的像素尺寸须为正。校准阶段和积分阶段会比对 `.poni` 文件的 SHA-256。摘要只标识文件内容，不能证明实验配对或外部依赖未变化。
+- 波长按 Å 输入。校准文件记录的米值按 10¹⁰ 换算。若两者都提供，按相对容差 10⁻⁵ 交叉核对。文件不含波长时，仅将给定值应用到内存中的积分器。图像头只参与核对。未注明单位的数值按本项目的 Å 约定核对，显式单位可用 Å、A、angstrom、nm 或 m。无法解释或不一致时请核对原始元数据。
+- 批处理参数 `residual_2theta` 只接受与当前校准匹配的实测 2θ 残差（度）。不清楚时请省略。负值、非有限值或超过项目门限 0.02° 的值会在积分前暂停。残差未知时，已成功计算的结果可作为初步报告查看，`calibration_quality` 和 `overall_confidence` 均为 `None`。这两个分数是启发式指标。单帧的 `beam_damage_detected` 也为 `None`，不能据此排除束流损伤。
+
+Pass the measured incidence angle in degrees for 2D work. Check the detector geometry, pixel sizes and wavelength before reusing old results. The previous graph could use a default angle, replace a supplied wavelength or award a perfect calibration score without a measured residual. A missing `residual_2theta` now leaves both scores unavailable and the provisional report pending review. Do not enter zero as a placeholder. File identity cannot establish whether the calibration belongs to this experiment.
+
+安装 `.[ui]` 后运行 `python3 scripts/web_ui.py`。页面使用同一批处理入口，几何输入初始留空。界面按状态、物相候选、峰与质量指标、分析报告分别展示。The optional Gradio UI uses the same workflow, leaves measurement fields blank and uses Gradio's default local binding with sharing disabled.
+
 ### 物相候选与参考峰覆盖率 / Phase candidates
 
 `matching_score` 表示匹配到的不同参考峰位数除以该候选的不同参考峰位总数。每个候选单独比较，
