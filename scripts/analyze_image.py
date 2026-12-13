@@ -20,7 +20,7 @@ sys.path.insert(0, str(PROJECT / "src"))
 from giwaxs_agent.tools.chi_parser import (
     parse_chi_file, convert_2theta_to_q, detect_peaks_in_chi,
 )
-from giwaxs_agent.tools.io_tools import match_phases_database
+from giwaxs_agent.tools.io_tools import match_phases_database, phase_review_required
 from scipy.signal import find_peaks
 
 
@@ -185,26 +185,14 @@ def compute_scherrer_size(fwhm_q: float, q_val: float = 1.0) -> float | None:
 
 
 def match_perovskite_phase(peaks: list[dict], db_path: str) -> list[dict]:
-    """Match detected peaks against perovskite phase database.
-
-    Uses both d-spacings AND q-position matching for better discrimination.
-    """
+    """Match original peak indices against distinct reference spacings for each phase."""
     if not peaks:
         return []
 
-    d_list = [2*np.pi/p['q_total'] for p in peaks if p['q_total'] > 0]
-    i_list = [p.get('intensity', 1.0) for p in peaks]
-
-    # Primary match: d-spacing based
-    candidates = match_phases_database(d_list, i_list, db_path)
-
-    # NOTE: No hardcoded phase bias. Phase identification relies purely on
-    # d-spacing matching against the 20-phase database. The perovskite (110)
-    # peak at q≈1.00 Å⁻¹ is common to MAPbI3, CsMAFA, α-FAPbI3, and α-CsPbI3,
-    # so its presence alone does NOT discriminate between these phases.
-    # Discrimination requires: (1) higher-q peaks, (2) orientation analysis,
-    # (3) known experimental conditions (precursor composition, temperature).
-    return candidates
+    d_list = [2 * np.pi / q if q is not None and np.isfinite(q) and q > 0 else 0.0
+              for q in (peak.get("q_total") for peak in peaks)]
+    intensities = [peak.get("intensity", 1.0) for peak in peaks]
+    return match_phases_database(d_list, intensities, db_path)
 
 
 def analyze(
@@ -299,12 +287,7 @@ def analyze(
                  + 0.20 * count_quality)
 
     # ═══ Phase ambiguity ═══
-    ambiguous = False
-    if len(candidates) >= 2:
-        gap = candidates[0]['matching_score'] - candidates[1]['matching_score']
-        # Only mark as ambiguous if the top candidate is actually good (score > 0.5).
-        # If both candidates have low scores, it's not ambiguous — it's just poor data.
-        ambiguous = gap < 0.10 and candidates[0]['matching_score'] > 0.5
+    ambiguous = phase_review_required(candidates)
 
     return {
         "sample": Path(tiff_path).name,
@@ -320,6 +303,11 @@ def analyze(
         "primary_phase": top['name'],
         "phase_score": top['matching_score'],
         "phase_candidates": [{"name": c['name'], "score": c['matching_score'],
+                               "matched_peak_indices": c["matched_peak_indices"],
+                               "matched_reference_indices": c["matched_reference_indices"],
+                               "matched_count": c["matched_count"],
+                               "total_ref_peaks": c["total_ref_peaks"],
+                               "mean_relative_error": c["mean_relative_error"],
                                "space_group": c.get('space_group', '?')}
                              for c in candidates[:5]],
         "phase_ambiguous": ambiguous,
@@ -352,16 +340,16 @@ def report(result: dict):
         print(f"    q={p['q']:.4f} Å⁻¹  d={p['d_A']:.2f} Å  conf={p['confidence']:.2f}  {p['hkl']}{size_str}")
 
     print(f"""
-  主要相:      {result['primary_phase']} ({result['phase_score']:.1%})
+  排名第一的候选相:  {result['primary_phase']} (参考峰覆盖率 {result['phase_score']:.1%})
 """)
     for i, c in enumerate(result['phase_candidates'][1:4]):
         print(f"  候选 [{i+2}]:   {c['name']} ({c['score']:.1%})")
 
     print(f"""
-  相歧义:      {'⚠️ 有 — 需人工确认' if result['phase_ambiguous'] else '✅ 无'}
+  物相需复核:  {'是' if result['phase_ambiguous'] else '否'}
   束流损伤:    {'⚠️ 检测到 PbI₂!' if result['beam_damage_pbI2'] else '✅ 无'}
   δ-FAPbI₃:   {'⚠️ 黄相转变!' if result['delta_fapi_detected'] else '✅ 无'}
-  综合置信度:  {result['composite_confidence']:.1%}
+  综合评分:    {result['composite_confidence']:.1%}
   判定:        {'✅ 自动通过' if result['verdict'] == 'auto_accept' else '👤 需人工审核'}
 """)
 

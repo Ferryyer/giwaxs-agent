@@ -55,9 +55,14 @@ class PhaseAssignment(TypedDict):
     formula: str                           # e.g. "FAPbI3"
     space_group: str                       # e.g. "Pm-3m"
     lattice: dict[str, float]              # {"a": ..., "b": ..., "c": ..., "alpha": ..., "beta": ..., "gamma": ...}
-    matching_score: float                  # fraction of peaks matched
-    matched_peak_indices: list[int]        # indices into detected_peaks list
-    confidence: float                      # 0–1
+    matching_score: float                  # unique matched / unique reference positions
+    matched_peak_indices: list[int]        # indices into the original detected_peaks list
+    matched_reference_indices: list[int]   # paired indices into the phase's d_spacings
+    matched_count: int
+    total_ref_peaks: int
+    mean_relative_error: float
+    meets_threshold: bool
+    confidence: float                      # coverage alias, not a probability
 
 
 class OrientationResult(TypedDict):
@@ -164,7 +169,7 @@ class PhaseIDState(TypedDict):
     """State for the phase identification subgraph."""
     d_spacings: list[float]
     peak_intensities: list[float]
-    tolerance: float                       # degrees 2θ
+    tolerance: float                       # relative d-spacing tolerance
     candidates: list[PhaseAssignment]
     vlm_consulted: bool
     human_ranked: bool
