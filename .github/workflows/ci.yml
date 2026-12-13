@@ -35,12 +35,12 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install package and test tools
-        run: python -m pip install --only-binary=numpy '.[dev]' '${{ matrix.numpy }}'
+        run: python -m pip install --only-binary=numpy '.[dev,excel]' '${{ matrix.numpy }}'
       - name: Include the optional Gradio component test
         if: matrix.python-version == '3.12'
         run: python -m pip install 'gradio>=5.0' 'numpy==2.0.2'
       - name: Check for syntax and name errors
-        run: ruff check --select E9,F63,F7,F82 src tests scripts/loop_v2.py scripts/analyze_image.py scripts/web_ui.py
+        run: ruff check --select E9,F63,F7,F82 src tests scripts/loop_v2.py scripts/analyze_image.py scripts/web_ui.py scripts/build_poni_from_excel.py
       - name: Check installed phase data outside the source tree
         working-directory: ${{ runner.temp }}
         run: |
@@ -54,4 +54,4 @@ jobs:
         if: matrix.python-version == '3.12'
         run: |
           python -m pip install 'pyFAI==2025.1.0'
-          python -m pytest -q tests/test_reciprocal_coordinates.py tests/test_single_image_widths.py tests/test_calibration_evidence.py
+          python -m pytest -q tests/test_reciprocal_coordinates.py tests/test_single_image_widths.py tests/test_calibration_evidence.py tests/test_calibration_export.py

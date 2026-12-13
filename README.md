@@ -211,6 +211,30 @@ python3 scripts/build_poni_from_excel.py calibration.xlsx \
   --output-dir data/calibration
 ```
 
+### Fit2D 表格与导出 / Spreadsheet calibration
+
+工作表按 A–I 固定位置读取。可省略表头，或使用下面这行字段名。只有 A 列有文字的行按分组标题处理。数据行九个字段必须填全，数值列使用实际数值，不读公式缓存。尾部的备注列不能补上中间的空格。
+
+```text
+sample  pixel_x_um  pixel_y_um  distance_mm  wavelength_A  center_x  center_y  tilt_rot_deg  tilt_angle_deg
+```
+
+| 列 | 含义 / Meaning |
+| --- | --- |
+| A | 用于文件名的本地标识。Local name, unique after filename cleanup. |
+| B–C | X、Y 像素尺寸（µm），均大于零。X is the fast axis, Y the slow axis. |
+| D–E | 沿直射束的样品到探测器距离（mm）和波长（Å）。Both must be positive. |
+| F–G | 束心 X、Y（像素）。Zero is a valid coordinate. |
+| H–I | 依次为倾斜平面方位角、探测器倾角（度）。Use explicit zeros for a known untilted detector. |
+
+核对图像方向与导出坐标约定。脚本使用 pyFAI 的 Fit2D 转换，未自动翻转图像。运行前检查标样来源、表格单位、输出目录和文件名。可用 `--sheet NAME` 选择工作表。已存在的文件、链接或同名目标会在批量写入前报错。单个文件写入后重新加载核对，使用同一文件系统的硬链接创建最终文件。若中途发生 I/O 错误，请保留已生成的文件，检查后换新目录重试。
+
+The converter calls pyFAI's `setFit2D`, including the tilt-dependent distance and beam-centre offsets. Verify the image orientation used for your calibration, particularly for formats that Fit2D may flip. The writer checks each temporary file by reloading it before creating the destination. It requires hard-link support. The batch is not a single transaction. The exported calibration still needs validation against the matching standard.
+
+**旧结果复核 / Earlier results.** 旧版可能交换像素轴、将零束心换成示例值、因缺测而错列或向同一文件追加多段校准。请保留旧文件，用原始标样记录重新转换至新目录，再核对环位和方向。Recheck earlier spreadsheet-generated calibrations before interpreting q values, sizes or orientation. Re-export from the original measurement record into a new directory.
+
+### 候选几何 / Candidate geometry
+
 若同时有原始图像和可靠的 `.chi` 曲线，可执行几何搜索作为诊断；结果仍需人工验证：
 
 ```sh
