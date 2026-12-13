@@ -20,8 +20,8 @@ def load_calibration(poni_path: str, *, expected_sha256: str | None = None) -> d
 
 ### save_calibration
 ```python
-def save_calibration(ai, wavelength: float, output_path: str) -> str:
-    """保存校准为 .poni 文件。返回文件路径。"""
+def save_calibration(ai, path: str) -> str:
+    """在新路径导出 .poni，读回核对几何。目标存在时抛出 FileExistsError。"""
 ```
 
 ### integrate_giwaxs_2d

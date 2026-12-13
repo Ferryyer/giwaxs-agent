@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
@@ -145,18 +146,31 @@ def load_calibration(poni_path: str, *, expected_sha256: str | None = None) -> d
 
 
 def save_calibration(ai, path: str) -> str:
-    """Save pyFAI geometry to .poni file.
+    """Write a new .poni after verifying a round trip. Existing files and links are protected."""
+    from pyFAI.io.ponifile import PoniFile
 
-    Args:
-        ai: pyFAI AzimuthalIntegrator instance
-        path: Output .poni path
+    target = Path(path)
+    if os.path.lexists(target):
+        raise FileExistsError("Choose a new calibration path. The destination already exists.")
 
-    Returns:
-        Saved file path
-    """
-    import pyFAI
-    pyFAI.save(ai, path)
-    return path
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".poni-") as directory:
+        staged = Path(directory) / "geometry.poni"
+        with staged.open("x", encoding="utf-8") as stream:
+            PoniFile(ai).write(stream)
+        loaded = load_calibration(str(staged))["ai"]
+        for name in ("dist", "poni1", "poni2", "rot1", "rot2", "rot3", "pixel1", "pixel2", "wavelength"):
+            expected = getattr(ai, name)
+            actual = getattr(loaded, name)
+            if expected is None and actual is None and name == "wavelength":
+                continue
+            if (expected is None or actual is None or not np.isfinite(expected)
+                    or not np.isclose(expected, actual, rtol=1e-12, atol=0)):
+                raise ValueError(f"Calibration round trip failed for {name}")
+        if loaded.wavelength is not None and loaded.wavelength <= 0:
+            raise ValueError("Calibration wavelength must be positive")
+        # Publish on the same filesystem. A concurrent creator wins without being replaced.
+        os.link(staged, target)
+    return str(target)
 
 
 # ===========================================================================
