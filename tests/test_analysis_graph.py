@@ -156,7 +156,7 @@ def test_success_reaches_completed_instead_of_overwriting_with_running(frame, mo
             "pipeline_status": "completed",
         },
     )
-    result = workflow.run_pipeline(**frame)
+    result = workflow.run_pipeline(**frame, residual_2theta=0.002)
     assert result["report"]["summary"] == "synthetic"
     assert result["pipeline_status"] == "completed"
 
@@ -178,3 +178,39 @@ def test_report_excludes_half_prominence_widths_from_scherrer_estimates():
         }
     )
     assert set(report["report"]["crystallite_sizes"]) == {"q=1.200"}
+
+
+@pytest.mark.parametrize("angle", [None, False, np.nan, np.inf])
+def test_missing_or_nonfinite_angle_cannot_silently_select_an_example_geometry(frame, angle):
+    request = {**frame, "incident_angle": angle}
+    result = workflow.run_pipeline(**request)
+    assert result["pipeline_status"] == "paused" and result["human_pending"]
+    assert "incident angle" in result["error"]
+    assert "integrated_1d" not in result and "report" not in result
+
+
+@pytest.mark.parametrize("options", [{"wavelength": 1.4}, {"residual_2theta": 0.03}])
+def test_mismatched_calibration_stops_before_integration(frame, options, monkeypatch):
+    integrate = Mock(side_effect=AssertionError("unexpected integration"))
+    monkeypatch.setattr(workflow, "agent_integration", integrate)
+    result = workflow.run_pipeline(**{**frame, **options})
+    assert result["pipeline_status"] == "paused" and result["human_pending"]
+    assert result["error"] and "report" not in result
+    integrate.assert_not_called()
+
+
+def test_web_callback_receives_the_complete_state_and_honors_pauses(frame):
+    from pathlib import Path
+    import runpy
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "web_ui.py"
+    callback = runpy.run_path(str(script))["analyze_giwaxs"]
+    status, phases, peaks, report = callback(**frame)
+    assert "初步报告" in status and "未提供校准残差" in status
+    assert "参考峰覆盖率" in phases and " ()" not in phases
+    assert "Å⁻¹" in peaks and "校准评分 未评估" in peaks and "综合评分 未评估" in peaks
+    assert "Hermans" in report and "Scherrer" in report
+    status, _, peaks, _ = callback(**frame, residual_2theta=0.004)
+    assert "未提供校准残差" not in status and "校准评分 80.0%" in peaks
+    status, *outputs = callback(**{**frame, "wavelength": 1.5})
+    assert "波长" in status and not any(outputs)

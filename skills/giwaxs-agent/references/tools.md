@@ -14,8 +14,8 @@ def read_detector_image(path: str) -> dict:
 
 ### load_calibration
 ```python
-def load_calibration(poni_path: str) -> dict:
-    """加载 .poni 校准文件。返回 {ai: AzimuthalIntegrator, wavelength: float, geometry_params: dict, ...}"""
+def load_calibration(poni_path: str, *, expected_sha256: str | None = None) -> dict:
+    """检查几何和文件摘要。返回 ai、波长（Å 或 None）、geometry_params、poni_sha256 等。"""
 ```
 
 ### save_calibration
@@ -86,8 +86,8 @@ def estimate_snr(data: ndarray) -> float:
 
 ### check_beam_damage
 ```python
-def check_beam_damage(phases: list, peaks: list) -> dict:
-    """检查束流损伤迹象 (PbI2 (001) 峰出现)。"""
+def check_beam_damage(frame_intensities: list[float], pbI2_q_region: list[float] | None = None) -> dict:
+    """检查时间序列的强度趋势。单帧报告将束流损伤标为未评估。"""
 ```
 
 ### compute_d_spacings

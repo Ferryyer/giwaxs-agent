@@ -59,6 +59,8 @@ Apply these review gates whenever the evidence triggers them, including when a r
 | Too few reliable peaks | Hold phase conclusions. Report the reliable peak count, confidence, and thresholds. Rerun peak detection after reviewing the signal and agreeing on any threshold adjustment or receiving better data. | “Can you share a higher-signal frame or curve, or confirm which peak-detection settings to review?” |
 | Close or ambiguous phase candidates, or a `PbI2` beam-damage flag | Follow the phase review route. Report candidate scores and matched and unmatched peaks. Check the exposure series, controls, and whether perovskite peaks weaken as the `PbI2` feature grows. Keep the assignment or damage assessment provisional until supported. | “Can you provide the sample composition and conditions, plus any exposure series or controls that would help distinguish the candidates or check for beam damage?” |
 
+Supply the measured incidence angle in degrees for 2D integration. A wavelength supplied in Å must agree with the matching `.poni`. Provide `residual_2theta` only from the same calibration record. If absent, keep the scores unavailable and the report provisional. A single frame cannot establish the absence of beam damage.
+
 The batch API `run_pipeline` applies quality checks and returns the full state. A paused report remains provisional. For manual stage approval, use `build_giwaxs_graph` or `build_pipeline_with_parallel_fanout` with a fresh thread ID. Keep the graph in memory. Inspect `graph.get_state(config).next` before each decision. Call `resume_after_human` only after explicit approval of that stage. If no next node is scheduled or inputs have changed, start a new run with the reviewed inputs.
 
 ## Analysis invariants

@@ -41,6 +41,10 @@ if result.get("phases"):
         print(f"  {ph['name']}: {ph['matching_score']:.2%}")
 ```
 
+示例中的数值需要换成本次测量记录。二维分析须显式传入入射角（度）。波长使用 Å，由校准文件和输入值交叉核对，文件未记录时必须提供。文件 SHA-256 只用于核对两阶段之间的内容。校准文件更换后请重新运行。
+
+有当前标样的实测 2θ 残差时，批处理可传 `residual_2theta`（度），交互图可设置 `calibration["residual_2theta"]`。超过 0.02° 时暂停。没有记录时请省略，不要填零。此时初步报告的校准和综合评分为空，须人工复核。
+
 ## 交互审核和恢复
 
 批处理入口 `run_pipeline` 在输入和质量检查允许时执行到报告阶段。需要每一步人工确认时，
@@ -126,13 +130,13 @@ print(result.get("pipeline_status"), graph.get_state(config).next)
 ### QualityMetrics
 ```python
 {
-    "overall_confidence": float,    # 0–1 composite
-    "calibration_quality": float,
+    "overall_confidence": float | None,    # heuristic, requires a measured residual
+    "calibration_quality": float | None,
     "snr_estimate": float,
     "peak_count": int,
     "potential_artifacts": list[str],
     "phase_ambiguity_flag": bool,
-    "beam_damage_detected": bool,
+    "beam_damage_detected": bool | None,   # unavailable for one frame
 }
 ```
 
@@ -155,8 +159,8 @@ print(result.get("pipeline_status"), graph.get_state(config).next)
 
 | 函数 | 主要设置字段 |
 |------|-------------|
-| `agent_ingestion` | image_data, image_header, wavelength |
-| `agent_calibration` | calibration (CalibrationResult) |
+| `agent_ingestion` | image_data, image_header |
+| `agent_calibration` | calibration (CalibrationResult), wavelength |
 | `agent_integration` | reciprocal_map, integrated_1d |
 | `agent_peak_detection` | detected_peaks (via add reducer) |
 | `agent_orientation` | orientations (via add reducer) |

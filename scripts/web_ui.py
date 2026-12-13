@@ -1,218 +1,128 @@
 #!/usr/bin/env python3
-"""
-GIWAXS Multi-Agent System — Gradio Web UI
+"""Gradio UI for the same batch workflow as the Python API.
 
-Usage:
-  pip install gradio
-  python3 scripts/web_ui.py
+Install the ui extra and run python3 scripts/web_ui.py from the checkout.
 """
 
+import math
 import sys
 from pathlib import Path
 
-PROJECT = Path(__file__).parent.parent
+PROJECT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT / "src"))
 
-import gradio as gr
-import numpy as np
-import json
-
-from giwaxs_agent.workflows.graph import build_giwaxs_graph
-from giwaxs_agent.state.schema import GIWAXSState
-from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.constants import END, START
+from giwaxs_agent.workflows.graph import run_pipeline
 
 
-def analyze_giwaxs(image_path, poni_path, incident_angle, wavelength, progress=gr.Progress()):
-    """Run the full 8-agent pipeline and return results."""
-    if image_path is None:
-        return "❌ Please upload a TIFF image", "", "", ""
-
-    # Build graph (no interrupts for auto demo)
-    from langgraph.graph import StateGraph
-    from giwaxs_agent.agents.nodes import (
-        agent_ingestion, agent_calibration, agent_integration,
-        agent_peak_detection, agent_phase_identification,
-        agent_orientation, agent_report, agent_supervisor,
-    )
-
-    def _safe_dict(d):
-        result = {}
-        for k, v in d.items():
-            if isinstance(v, (np.integer,)): result[k] = int(v)
-            elif isinstance(v, (np.floating,)): result[k] = float(v)
-            elif isinstance(v, np.bool_): result[k] = bool(v)
-            elif isinstance(v, dict): result[k] = _safe_dict(v)
-            elif isinstance(v, list):
-                result[k] = [_safe_dict(i) if isinstance(i, dict) else
-                             int(i) if isinstance(i, np.integer) else
-                             float(i) if isinstance(i, np.floating) else i
-                             for i in v]
-            else: result[k] = v
-        return result
-
-    def safe_wrap(fn):
-        def wrapped(state):
-            r = fn(state)
-            return _safe_dict(r)
-        return wrapped
-
-    workflow = StateGraph(GIWAXSState)
-    for name, fn in [
-        ("agent_ingestion", agent_ingestion), ("agent_calibration", agent_calibration),
-        ("agent_integration", agent_integration), ("agent_peak_detection", agent_peak_detection),
-        ("agent_phase_identification", agent_phase_identification), ("agent_orientation", agent_orientation),
-        ("agent_report", agent_report), ("agent_supervisor", agent_supervisor),
-    ]:
-        workflow.add_node(name, safe_wrap(fn))
-
-    workflow.add_edge(START, "agent_ingestion")
-    workflow.add_edge("agent_ingestion", "agent_calibration")
-    workflow.add_edge("agent_calibration", "agent_integration")
-    workflow.add_edge("agent_integration", "agent_peak_detection")
-    workflow.add_edge("agent_peak_detection", "agent_phase_identification")
-    workflow.add_edge("agent_phase_identification", "agent_report")
-    workflow.add_edge("agent_report", "agent_supervisor")
-    workflow.add_edge("agent_supervisor", END)
-
-    graph = workflow.compile(checkpointer=InMemorySaver())
-
-    cal = None
-    if poni_path:
-        cal = {"poni_path": poni_path, "residual_2theta": 0.0,
-               "geometry_params": {}, "detector_name": "user-provided", "pixel_size": 0.0}
-
-    initial_state = {
-        "raw_image_path": image_path,
-        "incident_angle": float(incident_angle), "wavelength": float(wavelength),
-        "calibrant": "LaB6", "retry_count": 0, "error": None,
-        "human_pending": False, "pipeline_status": "running",
-        "detected_peaks": [], "phases": [], "orientations": [], "messages": [],
-        "calibration": cal,
-    }
-
-    progress(0.1, desc="Reading image...")
-    final_state = None
-    steps = [
-        "agent_ingestion", "agent_calibration", "agent_integration",
-        "agent_peak_detection", "agent_phase_identification",
-        "agent_report", "agent_supervisor",
-    ]
-    step_map = {
-        "agent_ingestion": 0.2, "agent_calibration": 0.3,
-        "agent_integration": 0.4, "agent_peak_detection": 0.55,
-        "agent_phase_identification": 0.7, "agent_report": 0.85,
-        "agent_supervisor": 1.0,
-    }
-
-    try:
-        config = {"configurable": {"thread_id": "web-ui-run"}}
-        for step_output in graph.stream(initial_state, config):
-            node_name = list(step_output.keys())[0]
-            node_state = step_output[node_name]
-            final_state = node_state
-            pct = step_map.get(node_name, 0.5)
-            progress(pct, desc=f"Running {node_name}...")
-
-        fs = final_state or {}
-        status = fs.get("pipeline_status", "unknown")
-        error = fs.get("error", "")
-
-        # Format phases
-        phases_text = "**Phases identified:**\n"
-        for ph in fs.get("phases", []):
-            phases_text += f"- **{ph['name']}** ({ph['space_group']}) — matching score: {ph['matching_score']:.1%}\n"
-        if not fs.get("phases"):
-            phases_text += "- No phases identified (geometry may need calibration)\n"
-
-        # Format peaks
-        peaks_text = "**Detected peaks:**\n"
-        for p in fs.get("detected_peaks", []):
-            peaks_text += (f"- q={p['q_total']:.4f} Å⁻¹  "
-                          f"d={p['d_spacing']:.2f} Å  "
-                          f"conf={p['confidence']:.2f}  "
-                          f"({p['character']}, {p['method']})\n")
-        if not fs.get("detected_peaks"):
-            peaks_text += "- No peaks detected\n"
-
-        # Quality
-        quality = fs.get("quality", {})
-        quality_text = (
-            f"**Quality metrics:**\n"
-            f"- Overall confidence: {quality.get('overall_confidence', 0):.1%}\n"
-            f"- Calibration quality: {quality.get('calibration_quality', 0):.1%}\n"
-            f"- SNR: {quality.get('snr_estimate', 0):.1f}  |  "
-            f"Phase ambiguity: {quality.get('phase_ambiguity_flag', False)}\n"
-            f"- Beam damage: {quality.get('beam_damage_detected', False)}  |  "
-            f"Artifacts: {quality.get('potential_artifacts', [])}"
-        )
-
-        # Report
-        report = fs.get("report", {})
-        report_text = f"**Report:** {report.get('summary', 'N/A')}\n\n"
-        sizes = report.get("crystallite_sizes", {})
-        if sizes:
-            report_text += "**Crystallite sizes (Scherrer):**\n"
-            for ref, nm in sizes.items():
-                report_text += f"- {ref}: {nm} nm\n"
-
-        # Status badge
-        if status == "completed":
-            status_text = "✅ Pipeline completed"
-        elif status == "paused":
-            status_text = f"⏸️ Pipeline paused (HITL gate)\n{error or 'Low quality — needs human review'}"
-        elif status == "failed":
-            status_text = f"❌ Pipeline failed\n{error}"
-        else:
-            status_text = f"🔄 {status}\n{error}"
-
-        return status_text, phases_text, peaks_text + "\n" + quality_text, report_text
-
-    except Exception as e:
-        return f"❌ Error: {str(e)}", "", "", ""
+def _number(value, spec):
+    return format(value, spec) if value is not None and math.isfinite(value) else "未评估"
 
 
-# Build UI
-with gr.Blocks(title="GIWAXS Multi-Agent Analysis System", theme=gr.themes.Soft()) as ui:
-    gr.Markdown("""
-    # 🔬 GIWAXS 钙钛矿多智能体分析系统
+def _error_hint(error):
+    # Do not echo upload paths or parser exceptions to the browser.
+    reason = str(error).casefold()
+    for marker, hint in (
+        ("wavelength", "请核对输入波长、图像头单位和 .poni 中的波长。"),
+        ("changed", "校准文件已变更，请复核后重新运行。"),
+        ("residual", "请核实标样的 2θ 残差，应为 0–0.02° 的实测值。"),
+        ("incident angle", "请提供本次测量的入射角（度）。"),
+        ("peak", "请检查积分曲线和峰的质量。"),
+        ("image", "请检查图像格式和有效像素。"),
+    ):
+        if marker in reason:
+            return hint
+    return "请核对图像和同次实验的校准文件。"
 
-    上传 TIFF 图像 → 8-Agent LangGraph 管线自动分析 → 结构化报告
 
-    **Tool-First 原则**: 定量计算用确定性工具 (pyFAI/scipy), 解读在对话中直接完成。
-    """)
+def format_result(state):
+    """Return status, candidate phases, peaks and quality, then the analysis report."""
+    status = state.get("pipeline_status")
+    if state.get("error"):
+        reason = "读取失败" if status == "failed" else "分析已暂停"
+        return f"{reason}。{_error_hint(state['error'])}", "", "", ""
+    if not state.get("report"):
+        return "分析未生成报告，请复核输入。", "", "", ""
 
-    with gr.Row():
-        with gr.Column(scale=1):
-            image_input = gr.File(label="TIFF 图像", file_types=[".tiff", ".tif", ".edf", ".cbf"])
-            poni_input = gr.File(label=".poni 校准文件 (可选)", file_types=[".poni"])
-            angle = gr.Slider(0.05, 1.0, value=0.15, label="入射角 (degrees)")
-            wavelength = gr.Number(value=1.24, label="X射线波长 (Å)", precision=4)
-            run_btn = gr.Button("🚀 运行分析", variant="primary", size="lg")
+    quality = state["quality"]
+    calibration = state["calibration"]
+    review = []
+    if calibration["residual_2theta"] is None:
+        review.append("未提供校准残差")
+    if quality["phase_ambiguity_flag"]:
+        review.append("物相候选有歧义")
+    if status != "completed" or state.get("human_pending") or review:
+        status_text = "初步报告，需人工复核。" + "，".join(review or ["请核对质量指标"])
+    else:
+        status_text = "分析完成，请结合实验条件核实。"
 
-            gr.Markdown("""
-            ---
-            ### 管线流程
-            1. Ingestion — 读取图像
-            2. Calibration — 加载几何
-            3. Integration — 2D→q空间
-            4. Peak Detection — 寻峰
-            5. Phase ID — 相鉴定
-            6. Report — 结构化输出
-            """)
+    phases = ["### 物相候选"]
+    for item in state["phases"]:
+        group = f" ({item['space_group']})" if item.get("space_group") else ""
+        phases.append(f"- **{item['name']}**{group} "
+                      f"参考峰覆盖率 {item['matching_score']:.1%} "
+                      f"({item['matched_count']}/{item['total_ref_peaks']})")
+    if not state["phases"]:
+        phases.append("未匹配到物相候选。")
 
-        with gr.Column(scale=2):
-            status_output = gr.Textbox(label="管线状态", lines=2)
-            phases_output = gr.Markdown(label="相鉴定")
-            peaks_output = gr.Markdown(label="峰检测 & 质量")
-            report_output = gr.Markdown(label="分析报告")
+    peaks = ["### 峰与质量指标"]
+    for item in state["detected_peaks"]:
+        peaks.append(f"- q={item['q_total']:.4f} Å⁻¹，d={item['d_spacing']:.2f} Å，"
+                     f"峰评分 {item['confidence']:.2f} ({item['method']})")
+    peaks.extend([
+        "",
+        f"- 波长 {state['wavelength']:.7g} Å ({calibration['wavelength_source']})",
+        f"- 2θ 残差（度） {_number(calibration['residual_2theta'], '.5g')}",
+        f"- 校准评分 {_number(quality['calibration_quality'], '.1%')}",
+        f"- 综合评分 {_number(quality['overall_confidence'], '.1%')}",
+        f"- 信噪比 {_number(quality['snr_estimate'], '.1f')}",
+        "- 单帧未评估束流损伤。",
+    ])
+    report = state["report"]
+    text = ["### 分析报告", report["summary"]]
+    if state["orientations"]:
+        text.extend(["", "**取向**"])
+        for item in state["orientations"]:
+            text.append(f"- {item['reflection']}，{item['classification']}，"
+                        f"Hermans 因子 {_number(item['hermans_factor'], '.3f')}")
+    if report["crystallite_sizes"]:
+        text.extend(["", "**Scherrer 表观尺寸（未校正仪器展宽和应变）**"])
+        for key, size in report["crystallite_sizes"].items():
+            text.append(f"- {key}，{size} nm")
+    return status_text, "\n".join(phases), "\n".join(peaks), "\n".join(text)
 
-    run_btn.click(
-        fn=analyze_giwaxs,
-        inputs=[image_input, poni_input, angle, wavelength],
-        outputs=[status_output, phases_output, report_output, peaks_output],
-    )
+
+def analyze_giwaxs(image_path, poni_path, incident_angle, wavelength=None, residual_2theta=None):
+    if not image_path or not poni_path or incident_angle is None:
+        return "请提供图像、同次实验的 .poni 文件和入射角。", "", "", ""
+    return format_result(run_pipeline(
+        image_path=image_path, poni_path=poni_path, incident_angle=incident_angle,
+        wavelength=wavelength, residual_2theta=residual_2theta,
+    ))
+
+
+def build_ui():
+    import gradio as gr
+
+    with gr.Blocks(title="GIWAXS 分析", analytics_enabled=False) as ui:
+        gr.Markdown("# GIWAXS 分析\n校准文件须与当前探测器图像和实验几何匹配。"
+                    "若 .poni 未记录波长，请输入本次测量的波长。没有实测残差时请留空。")
+        with gr.Row():
+            with gr.Column():
+                image = gr.File(label="探测器图像", file_types=[".tiff", ".tif", ".edf", ".cbf"])
+                poni = gr.File(label="对应的校准文件", file_types=[".poni"])
+                angle = gr.Number(value=None, label="入射角（度）")
+                wavelength = gr.Number(value=None, label="波长（Å）")
+                residual = gr.Number(value=None, label="标样 2θ 残差（度，可选）")
+                run = gr.Button("运行分析", variant="primary")
+            with gr.Column():
+                status = gr.Textbox(label="分析状态", lines=2, interactive=False)
+                phases = gr.Markdown(label="物相候选")
+                peaks = gr.Markdown(label="峰与质量指标")
+                report = gr.Markdown(label="分析报告")
+        run.click(fn=analyze_giwaxs, inputs=[image, poni, angle, wavelength, residual],
+                  outputs=[status, phases, peaks, report])
+    return ui
+
 
 if __name__ == "__main__":
-    print("Starting GIWAXS Web UI at http://localhost:7860")
-    ui.launch(server_name="0.0.0.0", server_port=7860, share=False)
+    build_ui().launch(share=False)

@@ -20,10 +20,12 @@ from langgraph.graph import add_messages
 class CalibrationResult(TypedDict):
     """Geometry calibration result from pyFAI."""
     poni_path: str
-    residual_2theta: float                # degrees — threshold < 0.02
-    geometry_params: dict[str, float]      # dist, poni1, poni2, rot1, rot2, rot3, wavelength
+    poni_sha256: str                      # exact .poni bytes used for this run
+    residual_2theta: Optional[float]      # degrees, unknown unless supplied
+    wavelength_source: str                # poni or provided
+    geometry_params: dict[str, float]      # dist, poni1, poni2, rot1, rot2, rot3
     detector_name: str
-    pixel_size: float                      # mm
+    pixel_size: float                      # first detector axis, mm
 
 
 class ReciprocalSpaceMap(TypedDict):
@@ -78,13 +80,13 @@ class OrientationResult(TypedDict):
 
 class QualityMetrics(TypedDict):
     """Composite quality assessment."""
-    overall_confidence: float              # 0–1 composite score
-    calibration_quality: float             # based on residual
+    overall_confidence: Optional[float]    # composite heuristic, unavailable without residual
+    calibration_quality: Optional[float]   # based on residual
     snr_estimate: float
     peak_count: int
     potential_artifacts: list[str]         # e.g. ["beam_damage_PbI2", "missing_wedge"]
     phase_ambiguity_flag: bool
-    beam_damage_detected: bool
+    beam_damage_detected: Optional[bool]   # no time series for a single frame
 
 
 class AnalysisReport(TypedDict):
@@ -113,8 +115,8 @@ class GIWAXSState(TypedDict, total=False):
     raw_image_path: str
     image_data: Optional[Any]              # np.ndarray (H, W)
     image_header: Optional[dict[str, Any]] # metadata from fabio
-    incident_angle: float                  # degrees, user-provided
-    wavelength: Optional[float]            # Angstrom, from header or user
+    incident_angle: Optional[float]        # degrees, user-provided
+    wavelength: Optional[float]            # Angstrom, from .poni or user
     calibrant: str                         # "LaB6" | "CeO2" | "AgBh"
 
     # ---- Calibration ----

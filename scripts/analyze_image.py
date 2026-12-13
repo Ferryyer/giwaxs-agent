@@ -19,6 +19,7 @@ from giwaxs_agent.tools.io_tools import (
     match_phases_database,
     phase_review_required,
     read_detector_image,
+    resolve_wavelength,
 )
 
 # ═══════════════════════════════════════════════════════
@@ -168,16 +169,13 @@ def analyze(
             raise ValueError("TIFF integration requires a user-provided --poni calibration")
         calibration_data = load_calibration(poni_path)
         ai = calibration_data["ai"]
-        calibrated = calibration_data["wavelength"]
-        if calibrated is None:
-            ai.wavelength = wavelength * 1e-10
-        elif not np.isclose(calibrated, wavelength, rtol=1e-5, atol=0):
-            raise ValueError("Supplied wavelength disagrees with the .poni calibration")
         frame = read_detector_image(tiff_path)
+        wavelength, wavelength_source = resolve_wavelength(calibration_data, wavelength, frame.get("header"))
         profile = integrate_1d_profile(frame["data"], ai)
         peaks = detect_profile_peaks(profile["q"], profile["I"], "tiff")
         peak_source = f"Detector integration ({Path(tiff_path).name})"
-        calibration = {"source": "user-provided", "file": Path(poni_path).name}
+        calibration = {"source": "user-provided", "file": Path(poni_path).name,
+                       "wavelength_source": wavelength_source, "poni_sha256": calibration_data.get("poni_sha256")}
 
     # ═══ Phase ID ═══
     candidates = match_perovskite_phase(peaks, phase_db_path)

@@ -148,16 +148,20 @@ def build_pipeline_with_parallel_fanout(checkpoint_path: str = ":memory:") -> Co
 def run_pipeline(
     image_path: str,
     poni_path: str | None = None,
-    incident_angle: float = 0.15,
+    incident_angle: float | None = None,
     wavelength: float | None = None,
     calibrant: str = "LaB6",
     checkpoint_path: str = ":memory:",
     use_parallel: bool = True,
+    *,
+    residual_2theta: float | None = None,
 ) -> dict[str, Any]:
     """Run a batch analysis and return the accumulated state, including quality pauses.
 
     Supply a detector frame, its matching .poni, an angle in degrees and optionally
-    a wavelength in angstroms. For manual stage approvals use an interactive builder.
+    a wavelength in angstroms. Supply residual_2theta in degrees only if measured
+    for this calibration. Missing residuals yield a provisional report for review.
+    For manual stage approvals use an interactive builder.
     This entry point does not persist detector data or resume a review checkpoint.
     """
     graph = _build_graph(parallel=use_parallel, interactive=False, checkpoint_path=checkpoint_path)
@@ -173,7 +177,7 @@ def run_pipeline(
         "pipeline_status": "running",
     }
     if poni_path:
-        initial_state["calibration"] = {"poni_path": poni_path}
+        initial_state["calibration"] = {"poni_path": poni_path, "residual_2theta": residual_2theta}
     return graph.invoke(initial_state)
 
 
