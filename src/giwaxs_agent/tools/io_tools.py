@@ -254,6 +254,8 @@ def fit_peak_profile(
     intensity: np.ndarray,
     q_center: float,
     window: float = 0.05,
+    *,
+    fit_background: bool = False,
 ) -> dict[str, Any]:
     """Fit pseudo-Voigt to a single peak region via lmfit.
 
@@ -262,13 +264,16 @@ def fit_peak_profile(
         intensity: Intensity array
         q_center: Approximate peak center (A^-1)
         window: Fitting window half-width (A^-1)
+        fit_background: Fit a linear baseline for raw profiles. Exclude this
+            component from the returned area and require both half-height edges
+            inside the observed fit window.
 
     Returns:
         A success flag, center, FWHM, Lorentzian fraction, fitted area inside
         the window and center standard error. An unavailable estimate is None.
         On failure only the input center is retained, with a diagnostic reason.
     """
-    from lmfit.models import PseudoVoigtModel
+    from lmfit.models import LinearModel, PseudoVoigtModel
     from scipy.integrate import trapezoid
 
     def unavailable(reason: str) -> dict[str, Any]:
@@ -285,7 +290,8 @@ def fit_peak_profile(
         raise ValueError("a finite peak center and a positive finite window are required")
 
     mask = (q > q_center - window) & (q < q_center + window) & np.isfinite(intensity)
-    if np.count_nonzero(mask) < 5:
+    # A linear background adds two parameters. Keep a residual degree of freedom.
+    if np.count_nonzero(mask) < (7 if fit_background else 5):
         return unavailable("insufficient_points")
     order = np.argsort(q[mask])
     q_region = q[mask][order]
@@ -293,9 +299,19 @@ def fit_peak_profile(
     if np.any(np.diff(q_region) <= 0) or np.ptp(I_region) == 0:
         return unavailable("degenerate_profile")
 
-    model = PseudoVoigtModel()
+    peak = PseudoVoigtModel()
+    model = peak
     try:
-        params = model.guess(I_region, x=q_region)
+        if fit_background:
+            baseline = LinearModel(prefix="background_")
+            model = peak + baseline
+            slope = (I_region[-1] - I_region[0]) / (q_region[-1] - q_region[0])
+            intercept = I_region[0] - slope * q_region[0]
+            params = peak.guess(I_region - (intercept + slope * q_region), x=q_region)
+            params.update(baseline.make_params(slope=slope, intercept=intercept))
+            params["amplitude"].set(min=0)
+        else:
+            params = peak.guess(I_region, x=q_region)
         params["center"].set(value=q_center, min=q_center - window / 2, max=q_center + window / 2)
         # Use explicit bounds. The default transformed fit can leave the center
         # stuck at its initial value when it is exactly midway between the bounds.
@@ -308,7 +324,14 @@ def fit_peak_profile(
     center = result.params["center"]
     width = float(result.params["fwhm"].value)
     fraction = float(result.params["fraction"].value)
-    area = float(trapezoid(result.best_fit, x=q_region))
+    if fit_background:
+        left = center.value - width / 2
+        right = center.value + width / 2
+        if (left < q_region[0] or right > q_region[-1]
+                or np.count_nonzero((left <= q_region) & (q_region <= right)) < 2):
+            return unavailable("unresolved_width")
+    profile = peak.eval(params=result.params, x=q_region) if fit_background else result.best_fit
+    area = float(trapezoid(profile, x=q_region))
     if not np.all(np.isfinite([center.value, width, fraction, area])) or width <= 0:
         return unavailable("invalid_fit")
     return {

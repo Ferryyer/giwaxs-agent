@@ -59,8 +59,8 @@ def create_synthetic_giwaxs_image(
 
     # Add Bragg rings as Gaussian rings in q-space
     image = background.copy()
-    for hkl, q0, intensity, fwhm in peaks_fapbi3:
-        ring = intensity * 300 * np.exp(-0.5 * ((q_map - q0) / fwhm) ** 2)
+    for hkl, q0, intensity, sigma in peaks_fapbi3:
+        ring = intensity * 300 * np.exp(-0.5 * ((q_map - q0) / sigma) ** 2)
         image += ring
 
     # Add Poisson noise
