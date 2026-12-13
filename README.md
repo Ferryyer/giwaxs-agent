@@ -8,6 +8,24 @@
 
 这是经过脱敏的代码公开版：不包含真实实验图像、校准文件、样品名称、线站信息、训练数据、分析结果或本机路径。所有仪器几何和数据目录都必须由使用者自行提供。
 
+## 30 秒核对曲线轴 / Check a profile in 30 seconds
+
+在已安装的 Python 环境中运行。这个合成示例把倒序的 nm⁻¹ 坐标转换为升序 Å⁻¹，强度跟随坐标移动。无需图像、网络或 GPU。
+
+```python
+from giwaxs_agent.tools.chi_parser import chi_profile
+
+curve = {"two_theta": [15, 10, 5], "intensity": [20, 90, 10]}
+_, q, counts = chi_profile(curve, "q_nm")
+print(q.tolist(), counts.tolist())
+```
+
+```text
+[0.5, 1.0, 1.5] [10.0, 90.0, 20.0]
+```
+
+The example uses synthetic counts. The historical `two_theta` field holds raw coordinates. Declare their units explicitly. Use the [installation guide](#安装) or download the [release files](https://github.com/Ferryyer/giwaxs-agent/releases/latest) and verify `SHA256SUMS`. The wheel provides the API and phase data. The source archive also includes the scripts, tests, configuration examples and Agent Skill.
+
 ## 安装 Agent Skill（Claude Code / Codex / Cursor / Antigravity）
 
 ```sh
@@ -235,22 +253,32 @@ The converter calls pyFAI's `setFit2D`, including the tilt-dependent distance an
 
 ### 候选几何 / Candidate geometry
 
-若同时有原始图像和可靠的 `.chi` 曲线，可执行几何搜索作为诊断；结果仍需人工验证：
+用同次测量的探测器图像和已核实的径向 `.chi` 曲线检查候选几何。下面的文件名和数值仅作格式示例，请换成实际记录。第一条命令只打印候选，第二条将已知方形像素尺寸固定为 172 µm，并保存一份带诊断标记的新文件。
 
 ```sh
-python3 scripts/estimate_geometry.py sample.tiff sample.chi \
-  --wavelength 1.0 \
-  --output data/calibration/estimated.poni
+python3 scripts/estimate_geometry.py sample.tiff sample.chi --chi-space 2theta --wavelength 1.0
+python3 scripts/estimate_geometry.py sample.tiff sample.chi --chi-space 2theta --wavelength 1.0 \
+  --pixel-size-um 172 --output data/calibration/candidate.poni
 ```
+
+`--chi-space` 必填。指定 `2theta`（度）、`q_A`（Å⁻¹）或 `q_nm`（nm⁻¹）。`--wavelength` 按 Å 输入。四行文件头的第四行须给出实际点数。横轴可递增或递减，坐标与强度必须成对且有限。两个曲线各自至少三个采样点落在交集内，且强度有可分辨的变化，才计算相关系数。
+
+The grid checks trial square pixels, detector distances, PONI positions and small rotations. Each score uses 500 interpolated samples on the displayed radial q overlap. The overlap can differ across candidates. Pixel pitch and distance can yield the same ratio, so the top correlation cannot establish a unique geometry. The optional `--output` writes a new diagnostic candidate. Verify the standard, dimensions, units and orientation before using any geometry for analysis.
 
 ## 闭环学习
 
-先编辑 `configs/loop_v2.yaml`，填入自己的数据根目录、数据集子目录和横轴类型：
+先在 `configs/loop_v2.yaml` 中填写数据根目录、每组数据的子目录和 `space_type`。2θ 曲线须填写 `beamline.wavelength_angstrom`，不要启用波长猜测。不同波长应分别配置。假设图像文件名为 `frame.01.edf`，相应的 `.chi` 文件名为 `frame.01.edf.chi`。开启 `--independent` 时，还需要在该组的 `poni_subdir` 中放置已核实的 `frame.01.edf.poni`，不能将搜索候选直接当成实测校准。
 
 ```sh
-python3 scripts/loop_v2.py --config configs/loop_v2.yaml --dry-run
-python3 scripts/loop_v2.py --config configs/loop_v2.yaml --round 1 -n 10
+python3 scripts/loop_v2.py --config configs/loop_v2.yaml --dry-run --independent
+python3 scripts/loop_v2.py --config configs/loop_v2.yaml --round 1 -n 10 --independent
 ```
+
+The dry run counts matching paths without checking their contents. The default `same_profile` mode compares peak settings on the same curve. With `--independent`, `detector_vs_reference` compares radial detector integration to a separate reference. Record the experiment provenance and keep held-out data separate. Neither comparison establishes phase identity or generalization.
+
+无匹配峰时位置分为零，位置误差留空。查看每轮 JSON 的 `n_scored`、`n_errors` 和 `n_with_matches`。不完整的轮次保留逐项诊断、返回非零状态，不计入调参或收敛记录。请使用新的输出目录，以免覆盖先前轮次文件。
+
+**旧结果复核 / Recheck older comparisons.** 旧版可能从假定峰位覆盖给定波长，矩形图的 X/Y 轴可能被互换，强度缺失时相关系数也可能虚高。请用原始有序数据、实测波长和对应标样重新核对。Recompute old diagnostic scores from the original measurements if their axes, wavelength or calibration were inferred. Previously the independent path could reuse a guessed geometry or compare an in-plane projection to radial q.
 
 参数调优使用相互独立的训练集与验证集：
 

@@ -42,10 +42,11 @@ def test_loop_keeps_peak_height_separate_from_fitted_area(monkeypatch, tmp_path)
     config = loop_v2.LoopConfig(data_root=tmp_path, datasets=[])
     runner = loop_v2.PipelineRunner(config)
     # Supply an already computed synthetic profile, with no geometry or detector I/O.
-    monkeypatch.setattr(runner, "_get_integrator", lambda *args: None)
+    from types import SimpleNamespace
+    monkeypatch.setattr(runner, "_get_integrator", lambda *args: SimpleNamespace(wavelength=1e-10))
     monkeypatch.setattr(loop_v2, "read_detector_image", lambda *args: {"data": profile[None, :]})
     monkeypatch.setattr(
-        loop_v2, "integrate_giwaxs_2d", lambda **kw: {"intensity": profile[None, :], "q_ip": q}
+        loop_v2, "integrate_1d_profile", lambda *args, **kwargs: {"I": profile, "q": q}
     )
     monkeypatch.setattr(loop_v2, "subtract_background_snip", lambda data: data)
     (peak,) = runner.run(tmp_path / "synthetic.tiff", wavelength=1.0)["peaks"]

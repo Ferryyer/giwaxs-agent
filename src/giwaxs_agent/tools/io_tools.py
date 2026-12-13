@@ -72,6 +72,15 @@ def _header_wavelength(value: Any) -> float:
     return _positive_wavelength(float(number) * {"nm": 10.0, "m": 1e10}.get(unit, 1.0))
 
 
+def check_header_wavelength(header: dict[str, Any] | None, wavelength: float) -> None:
+    """Check the declared experiment wavelength against all recognized metadata fields."""
+    for key, value in (header or {}).items():
+        if str(key).casefold() not in ("wavelength", "monochromator_wavelength"):
+            continue
+        if not np.isclose(_header_wavelength(value), wavelength, rtol=1e-5, atol=0):
+            raise ValueError("Detector header wavelength disagrees with the experiment wavelength. Check units.")
+
+
 def resolve_wavelength(
     calibration: dict[str, Any], supplied: float | None, header: dict[str, Any] | None = None,
 ) -> tuple[float, str]:
@@ -87,11 +96,7 @@ def resolve_wavelength(
         if provided is not None and not np.isclose(wavelength, provided, rtol=1e-5, atol=0):
             raise ValueError("Supplied wavelength disagrees with the .poni calibration")
 
-    for key, value in (header or {}).items():
-        if str(key).casefold() not in ("wavelength", "monochromator_wavelength"):
-            continue
-        if not np.isclose(_header_wavelength(value), wavelength, rtol=1e-5, atol=0):
-            raise ValueError("Detector header wavelength disagrees with the experiment wavelength. Check units.")
+    check_header_wavelength(header, wavelength)
     if source == "provided":
         calibration["ai"].wavelength = wavelength * 1e-10
     return wavelength, source
@@ -145,7 +150,7 @@ def load_calibration(poni_path: str, *, expected_sha256: str | None = None) -> d
     }
 
 
-def save_calibration(ai, path: str) -> str:
+def save_calibration(ai, path: str, *, diagnostic: bool = False) -> str:
     """Write a new .poni after verifying a round trip. Existing files and links are protected."""
     from pyFAI.io.ponifile import PoniFile
 
@@ -156,6 +161,8 @@ def save_calibration(ai, path: str) -> str:
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".poni-") as directory:
         staged = Path(directory) / "geometry.poni"
         with staged.open("x", encoding="utf-8") as stream:
+            if diagnostic:
+                stream.write("# Diagnostic candidate only. Verify using the matched standard before integration.\n")
             PoniFile(ai).write(stream)
         loaded = load_calibration(str(staged))["ai"]
         for name in ("dist", "poni1", "poni2", "rot1", "rot2", "rot3", "pixel1", "pixel2", "wavelength"):

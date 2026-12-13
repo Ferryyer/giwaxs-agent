@@ -10,7 +10,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from giwaxs_agent.tools.chi_parser import convert_2theta_to_q, parse_chi_file
+from giwaxs_agent.tools.chi_parser import chi_profile, ordered_profile, parse_chi_file
 from giwaxs_agent.tools.io_tools import (
     detect_peaks_1d,
     fit_peak_profile,
@@ -58,15 +58,7 @@ PEROVSKITE_Q_TOLERANCE = 0.08  # Å⁻¹ — wider at high q where peaks shift m
 
 def detect_profile_peaks(q: np.ndarray, intensity: np.ndarray, source: str) -> list[dict]:
     """Fit isolated peak windows in inverse angstroms for either input path."""
-    q = np.asarray(q, dtype=float)
-    intensity = np.asarray(intensity, dtype=float)
-    if (q.ndim != 1 or len(q) < 3 or q.shape != intensity.shape
-            or not np.isfinite(q).all() or not np.isfinite(intensity).all()):
-        raise ValueError("Expected finite q and intensity arrays with at least three paired points")
-    if np.all(np.diff(q) < 0):
-        q, intensity = q[::-1], intensity[::-1]
-    if np.any(np.diff(q) <= 0):
-        raise ValueError("Profile coordinates must be strictly monotonic")
+    q, intensity = ordered_profile(q, intensity)
 
     params = PEAK_PARAMS[source]
     raw = detect_peaks_1d(
@@ -112,15 +104,8 @@ def detect_peaks_chi(chi_path: str, wavelength: float,
         raise ValueError("Set --chi-space to 2theta, q_nm or q_A for the supplied profile")
     if not np.isfinite(wavelength) or wavelength <= 0:
         raise ValueError("Wavelength must be finite and positive in angstroms")
-    chi = parse_chi_file(chi_path)
-    axis = chi["two_theta"]
-    if space_type == "q_nm":
-        q = axis / 10.0
-    elif space_type == "2theta":
-        q = convert_2theta_to_q(axis, wavelength)
-    else:
-        q = axis
-    return detect_profile_peaks(q, chi["intensity"], "chi")
+    _, q, intensity = chi_profile(parse_chi_file(chi_path), space_type, wavelength)
+    return detect_profile_peaks(q, intensity, "chi")
 
 
 def compute_scherrer_size(fwhm_q: float | None, q_val: float = 1.0) -> float | None:

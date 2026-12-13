@@ -22,10 +22,13 @@ import json
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 import yaml
+
+if TYPE_CHECKING:
+    from pygidsim.giwaxs_sim import Crystal
 
 PROJECT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT / "src"))

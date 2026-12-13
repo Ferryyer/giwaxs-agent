@@ -20,7 +20,7 @@ def load_calibration(poni_path: str, *, expected_sha256: str | None = None) -> d
 
 ### save_calibration
 ```python
-def save_calibration(ai, path: str) -> str:
+def save_calibration(ai, path: str, *, diagnostic: bool = False) -> str:
     """在新路径导出 .poni，读回核对几何。目标存在时抛出 FileExistsError。"""
 ```
 

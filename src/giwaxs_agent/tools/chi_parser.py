@@ -13,8 +13,6 @@ Encoding: Latin-1 (Windows simplified Chinese paths in header).
 
 from __future__ import annotations
 
-import os
-import re
 from pathlib import Path
 from typing import Optional
 
@@ -31,18 +29,18 @@ def parse_chi_file(path: str | Path) -> dict:
         dict with:
           - source_file: original data file path from header
           - scan_type: e.g. "2-theta Scan"
-          - two_theta: np.ndarray of 2θ values (degrees)
+          - two_theta: original x-axis values (legacy name, units must be supplied)
           - intensity: np.ndarray of intensity values
           - n_points: number of data points
-          - two_theta_range: (min, max) in degrees
-          - q_range: None (call convert_2theta_to_q to compute)
+          - two_theta_range: (min, max) in the original units
+          - q_range: None (use chi_profile with declared units)
     """
     with open(path, "rb") as f:
         raw = f.read()
 
     # Decode as Latin-1 (handles Windows Chinese paths)
     text = raw.decode("latin-1")
-    lines = text.strip().split("\n")
+    lines = text.splitlines()
 
     if len(lines) < 5:
         raise ValueError(f"Invalid .chi file ({len(lines)} lines): {path}")
@@ -56,25 +54,30 @@ def parse_chi_file(path: str | Path) -> dict:
     else:
         source_file = header
 
-    # Line 2: column description (skip)
+    # Line 2: column description (units are declared by the caller)
     # Line 3: blank (skip)
     # Line 4: n_points
-    n_points = int(lines[3].strip())
+    try:
+        n_points = int(lines[3].strip())
+    except ValueError:
+        raise ValueError("Invalid declared .chi point count on line 4") from None
 
-    # Remaining lines: data
-    two_theta = []
-    intensity = []
-    for line in lines[4:]:
-        parts = line.strip().split()
-        if len(parts) >= 2:
-            try:
-                two_theta.append(float(parts[0]))
-                intensity.append(float(parts[1]))
-            except ValueError:
-                continue
-
-    two_theta = np.array(two_theta, dtype=np.float64)
-    intensity = np.array(intensity, dtype=np.float64)
+    # Parse pairs together. Silently dropping one value misaligns all later rows.
+    pairs = []
+    for number, line in enumerate(lines[4:], 5):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        parts = line.split()
+        try:
+            pair = (float(parts[0]), float(parts[1]))
+        except (ValueError, IndexError):
+            raise ValueError(f"Invalid .chi data pair at line {number}") from None
+        if not all(np.isfinite(pair)):
+            raise ValueError(f"Nonfinite .chi data pair at line {number}")
+        pairs.append(pair)
+    if n_points != len(pairs) or len(pairs) < 3:
+        raise ValueError(f"Expected at least three .chi rows. Declared {n_points}, read {len(pairs)}.")
+    two_theta, intensity = np.asarray(pairs, dtype=float).T
 
     return {
         "source_file": source_file,
@@ -99,8 +102,45 @@ def convert_2theta_to_q(two_theta: np.ndarray, wavelength: float) -> np.ndarray:
     Returns:
         q array in Å⁻¹
     """
+    if (not isinstance(wavelength, (float, int, np.floating, np.integer)) or isinstance(wavelength, bool)
+            or not np.isfinite(wavelength) or wavelength <= 0):
+        raise ValueError("2theta data requires a finite positive wavelength in angstroms")
     theta_rad = np.radians(two_theta / 2.0)
     return (4.0 * np.pi * np.sin(theta_rad)) / wavelength
+
+
+def ordered_profile(axis, intensity) -> tuple[np.ndarray, np.ndarray]:
+    """Return finite measurements in increasing coordinate order without unpairing rows."""
+    x = np.asarray(axis, dtype=float)
+    y = np.asarray(intensity, dtype=float)
+    if x.ndim != 1 or x.shape != y.shape or len(x) < 3 or not np.isfinite(x).all() or not np.isfinite(y).all():
+        raise ValueError("Expected at least three finite coordinate and intensity pairs")
+    if np.all(x[1:] < x[:-1]):
+        return x[::-1], y[::-1]
+    if not np.all(x[1:] > x[:-1]):
+        raise ValueError("Profile coordinates must be strictly monotonic")
+    return x, y
+
+
+def chi_profile(chi, space_type, wavelength=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return the declared axis, radial q in inverse angstroms and paired intensity."""
+    if space_type not in ("2theta", "q_nm", "q_A"):
+        raise ValueError("Set --chi-space to 2theta, q_nm or q_A for the supplied profile")
+    axis, intensity = ordered_profile(chi["two_theta"], chi["intensity"])
+    if space_type == "2theta":
+        q = convert_2theta_to_q(axis, wavelength)
+    else:
+        q = axis / 10 if space_type == "q_nm" else axis
+    if not np.isfinite(q).all() or not np.all(q[1:] > q[:-1]):
+        raise ValueError("Expected increasing radial q after unit conversion")
+    return axis, q, intensity
+
+
+def detection_width(coordinates, props, index) -> float:
+    """Interpolate the two half-prominence positions on the actual sampled axis."""
+    bounds = (props["left_ips"][index], props["right_ips"][index])
+    left, right = np.interp(bounds, np.arange(len(coordinates)), coordinates)
+    return float(right - left)
 
 
 def detect_peaks_in_chi(
@@ -126,7 +166,7 @@ def detect_peaks_in_chi(
     """
     from scipy.signal import find_peaks
 
-    # Convert to q for consistency with pipeline peaks
+    two_theta, intensity = ordered_profile(two_theta, intensity)
     q = convert_2theta_to_q(two_theta, wavelength)
 
     # Noise estimation from high-2θ region
@@ -148,11 +188,7 @@ def detect_peaks_in_chi(
         if snr < min_snr:
             continue
 
-        # FWHM in 2θ
-        fwhm_2theta = 0.0
-        if "widths" in props and i < len(props["widths"]):
-            d2theta = two_theta[1] - two_theta[0] if len(two_theta) > 1 else 0.01
-            fwhm_2theta = float(props["widths"][i] * d2theta)
+        fwhm_2theta = detection_width(two_theta, props, i)
 
         q_val = float(q[idx])
         d_val = 2.0 * np.pi / q_val if q_val > 0 else 0.0
@@ -163,7 +199,7 @@ def detect_peaks_in_chi(
             "d_spacing": d_val,
             "intensity": peak_height,
             "fwhm_2theta": fwhm_2theta,
-            "fwhm_q": fwhm_2theta * (2.0 * np.pi / wavelength) * 0.5 if fwhm_2theta > 0 else 0.0,
+            "fwhm_q": detection_width(q, props, i),
             "snr": snr,
             "confidence": min(snr / 10.0, 1.0),
         })
@@ -295,30 +331,30 @@ def compute_curve_correlation(
     Returns:
         Pearson r correlation coefficient
     """
-    # Find overlapping q-range
-    q_min = max(pipeline_q.min(), chi_q.min())
-    q_max = min(pipeline_q.max(), chi_q.max())
+    pipeline_q, pipeline_I = ordered_profile(pipeline_q, pipeline_I)
+    chi_q, chi_I = ordered_profile(chi_q, chi_I)
+    lo = max(pipeline_q[0], chi_q[0])
+    hi = min(pipeline_q[-1], chi_q[-1])
+    if any(np.count_nonzero((lo <= q) & (q <= hi)) < 3 for q in (pipeline_q, chi_q)):
+        raise ValueError("Curve comparison needs at least three samples from each profile in the overlap")
+    grid = np.linspace(lo, hi, 500)
 
-    if q_min >= q_max:
-        return 0.0
+    def centered(q, signal):
+        # Normalize before interpolation and centering to avoid overflow in products.
+        scale = np.max(np.abs(signal))
+        if scale == 0:
+            raise ValueError("Constant intensity has no Pearson correlation")
+        values = np.interp(grid, q, signal / scale)
+        centered = values - values.mean()
+        norm = np.linalg.norm(centered)
+        if not np.isfinite(norm) or norm <= np.finfo(float).eps * 16 * np.linalg.norm(values):
+            raise ValueError("No resolvable intensity variation in the overlap")
+        return centered / norm
 
-    # Common grid
-    q_common = np.linspace(q_min, q_max, 500)
-
-    pipe_interp = np.interp(q_common, pipeline_q, pipeline_I)
-    chi_interp = np.interp(q_common, chi_q, chi_I)
-
-    # Pearson r
-    pipe_mean = pipe_interp.mean()
-    chi_mean = chi_interp.mean()
-    pipe_std = pipe_interp.std()
-    chi_std = chi_interp.std()
-
-    if pipe_std == 0 or chi_std == 0:
-        return 0.0
-
-    r = np.mean((pipe_interp - pipe_mean) * (chi_interp - chi_mean)) / (pipe_std * chi_std)
-    return float(max(-1.0, min(1.0, r)))
+    r = np.dot(centered(pipeline_q, pipeline_I), centered(chi_q, chi_I))
+    if not np.isfinite(r):
+        raise ValueError("Curve correlation is not finite")
+    return float(np.clip(r, -1.0, 1.0))
 
 
 def estimate_wavelength_from_perovskite(
